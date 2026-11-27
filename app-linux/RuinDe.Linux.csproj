@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Ruin DE [ Beta ] — оболочка для Linux.
+
+    Photino (GTK3 + WebKitGTK 4.1) вместо WinForms + WebView2. Движок и страница те же, что у
+    Windows-сборки: Ruin-DE.html приходит тем же ресурсом, app/Program.cs не участвует в сборке
+    и не меняется. Общий файл только один — Updater.cs (канал обновлений платформенно-нейтрален).
+
+    Собранное приложение: build-linux.cmd (dotnet publish для linux-x64, runtime внутри).
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Не net10.0-linux: этот TFM тянет WinForms, а нам нужен чистый Unix-бегунок. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Ruin-DE</AssemblyName>
+    <RootNamespace>RuinDE</RootNamespace>
+    <Version>0.1.1</Version>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <FileVersion>0.1.1.0</FileVersion>
+    <InformationalVersion>0.1.1 rev7</InformationalVersion>
+    <Product>Ruin DE [ Beta ]</Product>
+    <AssemblyTitle>Ruin DE</AssemblyTitle>
+    <Company>Feather</Company>
+    <Copyright>@feather_off · #Heaven</Copyright>
+    <Description>Декомпилятор Java для Linux: читает jar/war/zip/class и восстанавливает исходники локально.</Description>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Compile-список ниже руками: по умолчанию SDK подобрал бы ещё и obj-артефакты соседних папок. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Photino.NET пишет «Photino.NET: ...» в консоль на каждый вызов; нам нужна своя одна строка. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\app\Updater.cs" Link="Updater.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Photino.NET" Version="4.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- та же собранная страница, что уходит в Windows-exe: сначала node build.js -->
+    <EmbeddedResource Include="..\Ruin-DE.html">
+      <LogicalName>ruinde.web.html</LogicalName>
+    </EmbeddedResource>
+    <!-- мост: Photino не умеет выполнять JS в странице, поэтому бутстрап вшивается в HTML -->
+    <EmbeddedResource Include="linuxboot.js">
+      <LogicalName>ruinde.linux.boot.js</LogicalName>
+    </EmbeddedResource>
+    <!-- Photino просит иконку как файл; unpack идёт в папку данных при старте -->
+    <EmbeddedResource Include="..\app\icon-256.png">
+      <LogicalName>ruinde.icon.png</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

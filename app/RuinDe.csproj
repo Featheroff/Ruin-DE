@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Ruin DE [ Beta ] — оболочка .exe.
+    WinForms + WebView2: окно на весь экран, внутри тот же Ruin-DE.html, что и в браузере.
+    HTML встраивается как ресурс, при первом запуске распакуется в %LOCALAPPDATA%\RuinDE\web.
+    Собранное приложение: dotnet publish (см. build-app.cmd).
+  -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Ruin-DE</AssemblyName>
+    <RootNamespace>RuinDE</RootNamespace>
+    <Version>0.1.1</Version>
+    <AssemblyVersion>0.1.1.0</AssemblyVersion>
+    <FileVersion>0.1.1.0</FileVersion>
+    <InformationalVersion>0.1.1 rev7</InformationalVersion>
+    <Product>Ruin DE [ Beta ]</Product>
+    <AssemblyTitle>Ruin DE</AssemblyTitle>
+    <Company>Feather</Company>
+    <Copyright>@feather_off · #Heaven</Copyright>
+    <Description>Декомпилятор Java: читает jar/war/zip/class и восстанавливает исходники локально.</Description>
+    <ApplicationIcon Condition="Exists('ruin.ico')">ruin.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- MSB3277: WebView2 тянет WPF-сборку с WindowsBase 5.0, нам нужен только WinForms. -->
+    <NoWarn>MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\Ruin-DE.html">
+      <LogicalName>ruinde.web.html</LogicalName>
+    </EmbeddedResource>
+    <!-- тот же файл, что и ApplicationIcon: нужен ещё и для иконки окна в трее/Alt+Tab -->
+    <EmbeddedResource Include="ruin.ico" Condition="Exists('ruin.ico')">
+      <LogicalName>ruinde.ico</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,16 @@
+# Артефакты сборки — в репозитории им не место, их генерируют build-app.cmd / build-linux.cmd
+bin/
+obj/
+dist/
+dist-linux/
+dist-portable/
+dist-test/
+out/
+
+# локальные мелочи
+.vs/
+*.user
+*.log
+
+# локальные разведывательные скрипты: к продукту не относятся, в релиз не идут
+tools/
