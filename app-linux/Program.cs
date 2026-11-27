@@ -140,8 +140,9 @@ namespace RuinDE
                 "  ./Ruin-DE --update-check     канал обновлений: что отвечает GitHub, без окна\n" +
                 "  ./Ruin-DE --version          версия сборки\n" +
                 "\n" +
-                "Нужны библиотеки: libwebkit2gtk-4.1-0 (Ubuntu/Debian), webkit2gtk4.1 (Fedora),\n" +
-                "webkit2gtk-4.1 (Arch). Без них приложение не запустится — это не баг сборки.\n" +
+                "Нужны библиотеки: sudo apt install -y libwebkit2gtk-4.1-0 libnotify4\n" +
+                "           (Fedora: webkit2gtk4.1 libnotify · Arch: webkit2gtk-4.1 libnotify)\n" +
+                "Без них Photino не поднимет окно — это не баг сборки, а недостающая система.\n" +
                 "Снимки экрана (--shots) и авто-подмена файла (--update-apply) на Linux не работают:\n" +
                 "аналога PrintWindow и cmd-подменщика нет; вместо этого --selftest пишет отчёт.\n";
         }
@@ -178,6 +179,40 @@ namespace RuinDE
             if (!string.IsNullOrEmpty(_opt.Shots))
                 Log.Write("снимки экрана Linux-оболочка не делает (нет аналога PrintWindow) · отчёт — в " + _opt.Out);
 
+            try
+            {
+                OpenWindow();
+                if (_opt.SelfTest) _ = Task.Run(SelfTestAsync);
+                else if (!string.IsNullOrEmpty(_opt.JarPath)) _ = Task.Run(() => LoadJar(_opt.JarPath));
+                // Native-окно Photino создаёт лениво — вот здесь, а не в конструкторе PhotinoWindow,
+                // поэтому и DllNotFoundException прилетает из WaitForClose.
+                _win.WaitForClose();
+            }
+            catch (Exception ex)
+            {
+                // Не хватает webkit2gtk или libnotify — человек получает «Aborted (core dumped)»
+                // и ни о чём не догадывается, поэтому имя недостающей библиотеки показываем целиком.
+                var root = ex;
+                while (root.InnerException != null) root = root.InnerException;
+                Log.Write("окно не открылось: " + root.GetType().Name + " · " + root.Message);
+                Console.Error.WriteLine("Окно не открылось: " + root.GetType().Name);
+                Console.Error.WriteLine("  " + root.Message.Replace("\n", "\n  "));
+                Console.Error.WriteLine("Нужны библиотеки: sudo apt install -y libwebkit2gtk-4.1-0 libnotify4");
+                Console.Error.WriteLine("             (Fedora: webkit2gtk4.1 libnotify · Arch: webkit2gtk-4.1 libnotify)");
+                Console.Error.WriteLine("Подробности — в " + Path.Combine(UserState.Dir, "log.txt"));
+                return 3;
+            }
+
+            Log.Write("окно закрыто · код " + _exit);
+            return _exit;
+        }
+
+        /// <summary>
+        /// Всё, что касается нативного окна Photino. Вынесено из Run(), потому что DllNotFoundException
+        /// прилетает именно отсюда и обработчик должен быть один — с внятным текстом про зависимости.
+        /// </summary>
+        private void OpenWindow()
+        {
             _win = new PhotinoWindow();
             _win.LogVerbosity = 0;                       // свои строки в логе, «Photino.NET: ...» в консоли не нужен
             var mem = WindowMemory.Restore();
@@ -211,13 +246,6 @@ namespace RuinDE
 
             _win.Load(_htmlPath);
             Log.Write("окно: " + _htmlPath);
-
-            if (_opt.SelfTest) _ = Task.Run(SelfTestAsync);
-            else if (!string.IsNullOrEmpty(_opt.JarPath)) _ = Task.Run(() => LoadJar(_opt.JarPath));
-
-            _win.WaitForClose();
-            Log.Write("окно закрыто · код " + _exit);
-            return _exit;
         }
 
         /// <summary>

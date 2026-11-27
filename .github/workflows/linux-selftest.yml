@@ -46,11 +46,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: webkit2gtk-4.1 и xvfb
+      - name: webkit2gtk-4.1, libnotify и xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 xvfb
-          ldconfig -p | grep -i webkit2gtk-4.1
+          # libnotify4 обязателен: без него Photino.Native не грузится и приложение падает
+          # ещё до окна (DllNotFoundException: libnotify.so.4). Проверено этим же прогоном.
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libnotify4 xvfb
+          ldconfig -p | grep -iE "webkit2gtk-4.1|libnotify"
 
       - name: страница и бинарь
         run: |
@@ -59,6 +61,8 @@ jobs:
           ls -l dist-linux/Ruin-DE dist-linux/Photino.Native.so
           test -f dist-linux/Photino.Native.so
           file dist-linux/Ruin-DE
+          # «not found» здесь = недостающая системная библиотека: так падение видно до запуска
+          ldd dist-linux/Photino.Native.so | grep -i "not found" && echo "не хватает системных библиотек (см. список выше)" || echo "все нативные зависимости на месте"
 
       - name: фикстурный jar для разбора
         run: |

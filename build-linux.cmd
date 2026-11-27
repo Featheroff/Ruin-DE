@@ -58,7 +58,8 @@ echo.
 echo на машине человека:
 echo   tar -xzf Ruin-DE-linux-x64.tar.gz -C ruin-de ^&^& cd ruin-de
 echo   chmod +x ./Ruin-DE ^&^& ./Ruin-DE --selftest --out /tmp/ruin-de-selftest.json
-echo нужен webkit2gtk-4.1: Ubuntu libwebkit2gtk-4.1-0, Fedora webkit2gtk4.1, Arch webkit2gtk-4.1
+echo нужен webkit2gtk-4.1 и libnotify: Ubuntu sudo apt install -y libwebkit2gtk-4.1-0 libnotify4
+echo                             Fedora webkit2gtk4.1 libnotify, Arch webkit2gtk-4.1 libnotify
 goto :eof
 
 :fail
