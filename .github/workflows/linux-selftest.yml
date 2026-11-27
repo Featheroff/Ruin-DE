@@ -1,0 +1,101 @@
+name: linux-selftest
+
+# Проверяет то, что на Windows-машине автора проверить нечем: Linux-оболочка на Photino
+# запускается по-настоящему, под xvfb, и сама печатает отчёт самопроверки.
+# Движок (src/*.js) и страница здесь тоже проходят: node --test до сборки.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  js:
+    name: тесты движка
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: node --test
+        run: node --test test/*.test.cjs
+
+  linux:
+    name: Ruin DE для Linux (Photino)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: webkit2gtk-4.1 и xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 xvfb
+          ldconfig -p | grep -i webkit2gtk-4.1
+
+      - name: страница и бинарь
+        run: |
+          node build.js
+          dotnet publish app-linux/RuinDe.Linux.csproj -c Release -r linux-x64 --self-contained true -o dist-linux
+          ls -l dist-linux/Ruin-DE dist-linux/Photino.Native.so
+          test -f dist-linux/Photino.Native.so
+          file dist-linux/Ruin-DE
+
+      - name: фикстурный jar для разбора
+        run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/classes" test/fixtures/RuinSample.java
+          jar --create --file "$RUNNER_TEMP/ruin-sample.jar" -C "$RUNNER_TEMP/classes" .
+          ls -l "$RUNNER_TEMP/ruin-sample.jar"
+
+      - name: самопроверка под xvfb
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          xvfb-run -a -s "-screen 0 1440x900x24" ./dist-linux/Ruin-DE \
+            --selftest --seconds 300 --out "$RUNNER_TEMP/ruin-de-selftest.json" \
+            "$RUNNER_TEMP/ruin-sample.jar"
+
+      - name: отчёт
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = process.env.RUNNER_TEMP + "/ruin-de-selftest.json";
+            if (!fs.existsSync(p)) { console.log("отчёта нет — приложение не дошло до записи"); process.exit(0); }
+            const r = JSON.parse(fs.readFileSync(p, "utf8"));
+            console.log("ok=" + r.ok + " · " + (r.version || "?") + " · " + (r.elapsedMs || "?") + " мс");
+            for (const s of r.steps || []) console.log((s.ok ? "  PASS " : "  FAIL ") + s.name);
+            for (const x of r.problems || []) console.log("  проблема: " + x);
+            for (const n of r.notes || []) console.log("  заметка " + n.name + ": " + n.value);
+          '
+          tail -n 40 "$HOME/.local/share/RuinDE/log.txt" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-selftest-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ruin-de-selftest.json
+            ${{ runner.temp }}/ruin-sample.jar
+          if-no-files-found: ignore
