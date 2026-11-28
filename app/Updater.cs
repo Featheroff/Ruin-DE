@@ -129,8 +129,12 @@ namespace RuinDE
         /* ------------------------------------------------------------------ версии */
 
         /// <summary>
-        /// «0.1.1 rev4» и «v0.2.0» приводятся к (ядро, ревизия). Ревизия считается только
-        /// когда ядра совпадают: тег 0.2.0 свежее 0.1.1 независимо от rev.
+        /// «0.1.1 rev4», «1.2.0 rev Alpha» и «v0.2.0» приводятся к (ядро, ревизия).
+        /// Ревизия считается только когда ядра совпадают: тег 0.2.0 свежее 0.1.1 независимо от rev.
+        /// С rev10 на rev Alpha ревизия перестала быть числом, поэтому стадия получает
+        /// отрицательный номер: alpha &lt; beta &lt; rc &lt; любая числовая ревизия. Так честный
+        /// тег v1.2.0 (без стадии) предлагается как обновление альфе того же ядра, а «rev Beta»
+        /// свежее «rev Alpha» — прежнее сравнение молча дало бы ноль в обоих случаях.
         /// </summary>
         public static (int[] core, int rev) ParseVer(string s)
         {
@@ -144,7 +148,22 @@ namespace RuinDE
             }
             var rev = System.Text.RegularExpressions.Regex.Match(s ?? "", @"rev[ ._-]*(\d+)",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            return (core, rev.Success ? Num(rev.Groups[1].Value) : 0);
+            if (rev.Success) return (core, Num(rev.Groups[1].Value));
+            var stage = System.Text.RegularExpressions.Regex.Match(s ?? "", @"rev[ ._-]*([A-Za-z]+)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return (core, stage.Success ? StageNum(stage.Groups[1].Value) : 0);
+        }
+
+        /// <summary>Порядок именных стадий; незнакомое слово считаем самой ранней сборкой.</summary>
+        private static int StageNum(string name)
+        {
+            switch ((name ?? "").ToLowerInvariant())
+            {
+                case "alpha": return -3;
+                case "beta": return -2;
+                case "rc": return -1;
+                default: return -4;
+            }
         }
 
         private static int Num(string s) { int.TryParse(s, out int v); return v; }

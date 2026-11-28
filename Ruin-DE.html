@@ -957,7 +957,7 @@
         <span class="brand-name">Ruin <b>DE</b></span>
         <span class="pill-tag">Decompiler</span>
         <span class="beta">Beta</span>
-        <span class="ver" id="verChip">0.1.1 rev10</span>
+        <span class="ver" id="verChip">1.2.0 rev Alpha</span>
       </span>
       <span class="hchip" id="projChip" title="Открытый архив"><b id="projName">нет архива</b></span>
       <span class="hchip kind" id="projKind" title="Что открыто">java</span>
@@ -2272,7 +2272,7 @@
     annotationText: annotationText, floatLit: floatLit, doubleLit: doubleLit, longLit: longLit,
     parseYaml: parseYaml, parseManifest: parseManifest, zipStore: zipStore, crc32: crc32, decodeSmart: decodeSmart,
     OP: OP, OPNAME: OPNAME, ATYPE: ATYPE, IF_COND: IF_COND, CMP_COND: CMP_COND, BINARY: BINARY, NEG: NEG, CAST: CAST, MH_KIND: MH_KIND, TAG: TAG,
-    version: "0.1.1-rev10",
+    version: "1.2.0-revAlpha",
   };
 });
 
@@ -4209,7 +4209,7 @@
     permPrefix: permPrefix, initials: initials, hyphen: hyphen, tokens: tokens,
     parseBuild: parseBuild, classify: classify, normPath: normPath, fileName: fileName, matchKey: matchKey,
     auditToolchain: auditToolchain, majorVersion: majorVersion, majorFromDotted: majorFromDotted,
-    version: "0.1.1-rev10",
+    version: "1.2.0-revAlpha",
   };
 });
 
@@ -4423,7 +4423,7 @@
     stopList: stopList, stopName: stopName, nextStop: nextStop,
     code: code, bungee: bungee, mini: mini, mmEscape: mmEscape, build: build, clampHex: clampHex,
     DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
-    version: "0.1.1-rev10",
+    version: "1.2.0-revAlpha",
   };
 });
 
@@ -4461,6 +4461,10 @@
  * панелей, окна настроек, тосты и статус живут одной шкалой 120/200/260 мс (prefers-reduced-motion
  * отключает всё). Плюс док больше не переносится в две строки на полном экране: подписи
  * второстепенных кнопок уходят, когда ряд шире окна, а не когда окно стало узким.
+ * Версия 1.2.0 rev Alpha: содержимое то же, что было в 0.1.1 rev10, — сменился только
+ * счётчик. Ядро теперь 1.2.0, а ревизия пишется стадией (Alpha → Beta → …), а не числом:
+ * канал обновлений считает именную ревизию младше числовой, поэтому тег v1.2.0 без стадии
+ * будет предложен как обновление.
  */
 (function (root) {
   "use strict";

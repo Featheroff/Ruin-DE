@@ -157,11 +157,16 @@ test("команда самопроверки несёт те поля, кото
 test("версия сборки одинаковая в обоих проектах и на странице", () => {
   const v = (cs) => (cs.match(/<InformationalVersion>([^<]+)</) || [])[1];
   assert.equal(v(csLinux), v(csWin), "версия Linux-оболочки разошлась с Windows");
-  assert.match(v(csLinux), /^0\.1\.1 rev\d+$/, "формат версии: ядро + ревизия");
+  // С rev Alpha ревизия — не только число: ядро 1.2.0, стадия словом (Alpha/Beta/rc)
+  // или прежний счётчик revN. Оба варианта канал обновлений умеет сравнивать.
+  assert.match(v(csWin), /^\d+\.\d+\.\d+ rev[\s._-]?(?:\d+|[A-Za-z]+)$/, "формат версии: ядро + ревизия (число или стадия)");
   const chip = (read("index.html").match(/id="verChip">([^<]+)</) || [])[1];
   assert.equal(chip, v(csWin), "чип в шапке и версия exe расходятся");
+  const [core, tail] = v(csWin).split(" ");
+  // Модули пишут ревизию слитно: «0.1.1 rev10» → 0.1.1-rev10, «1.2.0 rev Alpha» → 1.2.0-revAlpha.
+  const want = core.replace(/\./g, "\\.") + "-rev" + tail.replace(/^rev\s*/i, "");
   for (const f of ["src/engine.js", "src/gradient.js", "src/project.js"]) {
-    assert.match(read(f), new RegExp("0\\.1\\.1-" + v(csWin).split(" ")[1]), f + ": версия модуля отстала");
+    assert.match(read(f), new RegExp(want), f + ": версия модуля отстала");
   }
 });
 
