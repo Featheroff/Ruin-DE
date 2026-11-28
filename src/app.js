@@ -20,6 +20,9 @@
  * Версия 0.1.1 rev8: в «Градиенте» кнопка «Добавить Цвета» — опорных цветов может быть от двух
  * до восьми (кусочки интерполяции по отрезкам, CFG.grad.stops), а кнопка «Домой» в доке теперь
  * действительно ведёт на главную страницу и из градиента, и из оболочки проекта.
+ * Версия 0.1.1 rev9: в «Градиенте» переключатель формата — прежний &#RRGGBB по знаку или
+ * компактный MiniMessage <gradient:#…>текст</gradient>; текст для MiniMessage экранируется,
+ * галочка «не экранировать» оставляет его как есть. Формат и флаг живут в CFG.grad.
  */
 (function (root) {
   "use strict";
@@ -1913,7 +1916,12 @@
   function gradState() {
     var D = (root.RuinGradient || {}).DEFAULTS || { a: "#54daf4", b: "#545eb6", text: "" };
     var g = CFG.grad || {};
-    var stops = (Array.isArray(g.stops) && g.stops.length ? g.stops : [g.a, g.b])
+    // Нет сохранённого состояния (первый запуск) — берём дефолт целиком. Раньше undefined
+    // превращался в две пустые строки, и вкладка открывалась с пустыми полями и пустым выводом.
+    var base = Array.isArray(g.stops) && g.stops.length
+      ? g.stops
+      : [g.a != null ? g.a : D.a, g.b != null ? g.b : D.b];
+    var stops = base
       .map(function (v) { return typeof v === "string" ? v : ""; })
       .slice(0, gradMax());
     if (!stops.length) stops = [D.a, D.b];
@@ -1922,6 +1930,9 @@
       stops: stops, a: stops[0], b: stops[stops.length - 1],
       text: typeof g.text === "string" ? g.text : D.text,
       lower: !!g.lower,
+      // rev9: формат вывода. Нет поля — значит, настройка из rev7/rev8, там был только &#RRGGBB.
+      format: g.format === "mini" ? "mini" : "hex",
+      escape: g.escape !== false,
     };
   }
   function gradMax() {
@@ -1937,11 +1948,16 @@
       if (typeof patch.b === "string") st.stops[st.stops.length - 1] = patch.b;
       if (typeof patch.text === "string") st.text = patch.text;
       if (patch.lower !== undefined) st.lower = !!patch.lower;
+      if (patch.format === "hex" || patch.format === "mini") st.format = patch.format;
+      if (patch.escape !== undefined) st.escape = !!patch.escape;
     }
     var D = (root.RuinGradient || {}).DEFAULTS || { a: "#54daf4", b: "#545eb6" };
     if (!st.stops.length) st.stops = [D.a, D.b];
     if (st.stops.length === 1) st.stops = [st.stops[0], D.b];
-    CFG.grad = { stops: st.stops.slice(0, gradMax()), text: st.text, lower: !!st.lower };
+    CFG.grad = {
+      stops: st.stops.slice(0, gradMax()), text: st.text, lower: !!st.lower,
+      format: st.format === "mini" ? "mini" : "hex", escape: st.escape !== false,
+    };
     saveCfg();
     return gradState();
   }
@@ -1952,14 +1968,21 @@
     st.stops[i] = v;
     return gradPut({ stops: st.stops });
   }
-  // Тот же результат в двух записях: &#RRGGBB (Vanilla 1.16+, Adventure) и &x&... (BungeeCord,
-  // LiteBans) — второй нужен там, где &# не читают. Считается из одних и тех же цветов.
+  // Три записи из одних и тех же цветов: &#RRGGBB (Vanilla 1.16+, Adventure) по знаку,
+  // &x&... (BungeeCord, LiteBans) и компактный MiniMessage <gradient:#a:#b>текст</gradient>.
+  // out — выбранный формат: его показывает поле и копирует кнопка. hex остаётся отдельным
+  // полем, чтобы старые проверки длины видели прежнюю строку даже при выбранном MiniMessage.
   function gradResult(st) {
     var G = root.RuinGradient;
-    var r = G ? G.build(st) : { ok: false, out: "", parts: [], units: 0, chars: 0, codes: 0, error: "модуль gradient.js не загрузился" };
+    var r = G ? G.build(st) : { ok: false, out: "", mm: "", parts: [], units: 0, chars: 0, codes: 0, error: "модуль gradient.js не загрузился" };
     // Второй формат пустой, когда основной пустой: при битом цвете движок красит от
     // чёрного, и строка «&x&0&0&0&0&0&0…» выглядела бы как настоящий результат.
     r.alt = r.ok && G ? (r.parts || []).map(function (p) { return G.bungee(p.color, r.lower); }).join("") : "";
+    r.hex = r.out;
+    r.format = st.format === "mini" ? "mini" : "hex";
+    r.escape = st.escape !== false;
+    r.mm = r.mm || "";
+    r.out = r.format === "mini" ? r.mm : r.hex;
     return r;
   }
 
@@ -2022,7 +2045,8 @@
     head.appendChild(el("h2", null, "Градиент для Minecraft"));
     head.appendChild(el("p", "gnote",
       "Каждому знаку свой цвет: перед ним ставится &#RRGGBB. Формат — как на rgb.birdflop.com, " +
-      "его читают Vanilla 1.16+, Adventure, LiteBans и CMI."));
+      "его читают Vanilla 1.16+, Adventure, LiteBans и CMI. Для Paper/Adventure есть " +
+      "компактный MiniMessage — <gradient:#…:#…>текст</gradient>, включается переключателем."));
     box.appendChild(head);
 
     var cols = el("div", "gcolors");
@@ -2090,11 +2114,35 @@
       status("порядок цветов перевёрнут");
     };
     bar.appendChild(swap);
+
+    // Формат вывода: посимвольный &#RRGGBB (как было) или компактный MiniMessage. Переключатель
+    // меняет только то, что показывает поле и копирует кнопка; BungeeCord остаётся отдельной
+    // строкой ниже — он нужен там, где не читают ни то, ни другое.
+    var fsel = el("div", "gsel");
+    fsel.setAttribute("role", "group");
+    fsel.setAttribute("aria-label", "формат вывода");
+    var bHex = el("button", "gfmtbtn on", "&#RRGGBB");
+    bHex.dataset.fmt = "hex";
+    bHex.title = "посимвольно: перед каждым знаком &#RRGGBB";
+    var bMini = el("button", "gfmtbtn", "MiniMessage");
+    bMini.dataset.fmt = "mini";
+    bMini.title = "компактно: <gradient:#…>текст</gradient> для Paper/Adventure";
+    bHex.onclick = function () { gradPut({ format: "hex" }); gradUI.sync(true); status("формат: &#RRGGBB по знаку"); };
+    bMini.onclick = function () { gradPut({ format: "mini" }); gradUI.sync(true); status("формат: MiniMessage для Paper/Adventure"); };
+    fsel.appendChild(bHex); fsel.appendChild(bMini);
+    bar.appendChild(fsel);
+
     var lw = el("label", "gcheck");
     var low = el("input"); low.type = "checkbox"; low.className = "glower";
     low.onchange = function () { gradPut({ lower: low.checked }); gradUI.sync(true); };
     lw.appendChild(low); lw.appendChild(el("span", null, "hex строчными"));
     bar.appendChild(lw);
+    // Экранирование относится только к MiniMessage: без него '<' в тексте закрывает тег.
+    var ew = el("label", "gcheck");
+    var raw = el("input"); raw.type = "checkbox"; raw.className = "gescape";
+    raw.onchange = function () { gradPut({ escape: !raw.checked }); gradUI.sync(true); };
+    ew.appendChild(raw); ew.appendChild(el("span", null, "не экранировать"));
+    bar.appendChild(ew);
     var meta = el("span", "gmeta mono");
     bar.appendChild(meta);
     box.appendChild(bar);
@@ -2123,7 +2171,7 @@
     rs.title = "вернуть цвета и текст по умолчанию";
     rs.onclick = function () {
       var D = G.DEFAULTS;
-      CFG.grad = { stops: [D.a, D.b], text: D.text, lower: false };
+      CFG.grad = { stops: [D.a, D.b], text: D.text, lower: false, format: "hex", escape: true };
       saveCfg();
       gradUI.sync(true);
       status("градиент сброшен по умолчанию");
@@ -2163,6 +2211,14 @@
         });
         if (force && ta !== act) ta.value = st.text;
         low.checked = !!st.lower;
+        bHex.classList.toggle("on", st.format === "hex");
+        bMini.classList.toggle("on", st.format === "mini");
+        raw.checked = !st.escape;
+        raw.disabled = st.format !== "mini";
+        ew.classList.toggle("off", st.format !== "mini");
+        ew.title = st.format === "mini"
+          ? "выключить, чтобы вставить в текст свои теги MiniMessage"
+          : "относится только к MiniMessage";
         add.disabled = st.stops.length >= gradMax();
         add.textContent = st.stops.length >= gradMax() ? "Достигнут максимум" : "Добавить Цвета";
         var cap = 600, parts = r.parts.length > cap ? r.parts.slice(0, cap) : r.parts;
@@ -3222,10 +3278,10 @@
       if (m !== undefined) setShell(String(m));
       return { shell: S.shell, home: atHome(), grad: !!document.querySelector(".grad"), bridge: !!bridge() };
     },
-    // Вкладка «Градиент»: патч {stops:[...]} или {a,b,text,lower} -> пересчёт и перекраска экрана.
-    // a и b — это первый и последний опорный цвет: вызовы rev7 продолжают работать как раньше.
-    // 'copy' — то же, что кнопка «Копировать». Возвращает и цифры, и проверку, что DOM
-    // сошёлся со счётом (domSync): selftest смотрит именно на них.
+    // Вкладка «Градиент»: патч {stops:[...]} или {a,b,text,lower,format,escape} -> пересчёт и
+    // перекраска экрана. a и b — это первый и последний опорный цвет: вызовы rev7 продолжают
+    // работать как раньше. 'copy' — то же, что кнопка «Копировать». Возвращает и цифры, и
+    // проверку, что DOM сошёлся со счётом (domSync): selftest смотрит именно на них.
     gradient: function (patch) {
       if (patch === "copy") return gradCopy();
       var st = gradPut(patch && typeof patch === "object" ? patch : null);
@@ -3234,8 +3290,8 @@
       var gout = document.querySelector(".grad .gout");
       return {
         ok: r.ok, a: st.a, b: st.b, stops: st.stops.slice(), count: st.stops.length,
-        lower: st.lower, text: st.text,
-        out: r.out, alt: r.alt, units: r.units, chars: r.chars, codes: r.codes,
+        lower: st.lower, text: st.text, format: r.format, escape: r.escape,
+        out: r.out, hex: r.hex, mm: r.mm, alt: r.alt, units: r.units, chars: r.chars, codes: r.codes,
         first: r.first, last: r.last, error: r.error || "",
         screen: !!gout, domSync: !!gout && gout.value === r.out,
       };

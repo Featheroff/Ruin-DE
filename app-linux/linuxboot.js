@@ -234,6 +234,40 @@
       step(rep, "битый цвет назван ошибкой", !!(bad && !bad.ok && bad.error), JSON.stringify(bad && { ok: bad.ok, error: bad.error }));
       step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt), bad && bad.out + "|" + bad.alt);
 
+      // rev9: MiniMessage — компактный <gradient:...>, экранирование и переключатель формата.
+      var mm = RuinApp.gradient({ format: "mini", stops: ["#22aa66", "#ff66aa"], text: "Feather Hub" });
+      step(rep, "MiniMessage посчитан", !!(mm && mm.ok && mm.format === "mini"),
+        JSON.stringify(mm && { format: mm.format, error: mm.error }));
+      step(rep, "MiniMessage — компактный <gradient>",
+        !!(mm && mm.out === "<gradient:#22AA66:#FF66AA>Feather Hub</gradient>"), mm && mm.out);
+      step(rep, "старый посимвольный вывод остался доступен",
+        !!(mm && mm.hex && mm.hex.length === 11 * 8 + 11), mm && mm.hex && mm.hex.length);
+      step(rep, "поле вывода показало MiniMessage", !!(mm && mm.domSync), mm && mm.out);
+      var mmEsc = RuinApp.gradient({ text: "a<b\\c" });
+      step(rep, "MiniMessage экранирует < и \\",
+        !!(mmEsc && mmEsc.out === "<gradient:#22AA66:#FF66AA>a\\<b\\\\c</gradient>"), mmEsc && mmEsc.out);
+      var esc = document.querySelector(".grad .gescape");
+      step(rep, "галочка «не экранировать» на экране",
+        !!(esc && !esc.checked && !esc.disabled), esc ? "checked=" + esc.checked : "нет .gescape");
+      if (esc) esc.click();
+      var mmRaw = RuinApp.gradient(null);
+      step(rep, "галочка отключает экранирование",
+        !!(mmRaw && mmRaw.escape === false && mmRaw.out === "<gradient:#22AA66:#FF66AA>a<b\\c</gradient>"),
+        mmRaw && mmRaw.out);
+      var fmtMini = document.querySelector('.grad .gfmtbtn[data-fmt="mini"]');
+      var fmtHex = document.querySelector('.grad .gfmtbtn[data-fmt="hex"]');
+      if (fmtMini) fmtMini.click();
+      var mmUi = RuinApp.gradient({ text: "Feather Hub", escape: true });
+      step(rep, "переключатель включает MiniMessage",
+        !!(mmUi && mmUi.format === "mini" && fmtMini && fmtMini.classList.contains("on")),
+        JSON.stringify(mmUi && { format: mmUi.format }));
+      if (fmtHex) fmtHex.click();
+      var backHex = RuinApp.gradient(null);
+      step(rep, "переключатель возвращает &#RRGGBB",
+        !!(backHex && backHex.format === "hex" && backHex.out.length === 11 * 8 + 11),
+        JSON.stringify(backHex && { format: backHex.format, len: backHex.out.length }));
+      RuinApp.gradient({ format: "hex", escape: true, stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
+
       // rev8: несколько опорных цветов — проверяем кнопкой, и кнопка «Домой» прямо из вкладки.
       RuinApp.gradient({ stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
       var ga = document.querySelector(".grad .gadd");
