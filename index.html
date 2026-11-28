@@ -796,13 +796,40 @@
     .btn.glass { padding: 0 9px; }
     .side { flex-basis: 270px; width: 270px; }
   }
-  /* У дока несколько ступеней плотности, и уходят подписи по значимости, а не поDom-порядку:
-     первыми — режим просмотра (второстепенное, есть Ctrl+1/2/7 и подсказки), затем всё, что
-     окном не управляет, и только на самом узком — подписи переключателя оболочки. Правила
-     скоупятся к .dock, иначе те же .btn.glass в диалогах теряли бы подписи при 1400px. */
-  @media (max-width: 1400px) {
+  /* У дока несколько ступеней плотности, и уходят подписи по значимости, а не по Dom-порядку:
+     первыми — второстепенные действия (у них есть title и Ctrl+S / Ctrl+B), затем режим
+     просмотра (Ctrl+1/2/7), потом всё, что окном не управляет. Правила скоупятся к .dock,
+     иначе те же .btn.glass в диалогах теряли бы подписи.
+     Ступени считаются по замеру, а не на глаз: полный набор подписей правого дока — 2227 CSS px,
+     поэтому 2270 это «всё влезает». Ниже — по одной группе подписей на ступень. */
+  @media (max-width: 2270px) {
+    /* Его развёрнутое окно: экран 2560×1600 при 150% = 1707 CSS px. Сюда помещались 2227 px
+       подписанного дока, и ряд переносился в две строки — ровно то, что он видел «даже когда
+       окно развёрнуто». «Открыть» и «Собрать jar» остаются с текстом: по ним решают, что делать,
+       а экспорт/сравнение/проверка — это действия над уже открытым файлом. */
+    .dock #exportJava .lbl, .dock #exportZip .lbl, .dock #compare .lbl, .dock #btnCheck .lbl { display: none; }
+    .dock #exportJava, .dock #exportZip, .dock #compare, .dock #btnCheck { padding: 0 9px; }
+    .brand .pill-tag, .brand .ver { display: none; }
+    .dock-left #projKind { display: none; }
+  }
+  @media (max-width: 1900px) {
+    /* В «Просторной» тот же ряд шире примерно на 20%: подписи рисуются шрифтом --uifs 15px
+       вместо 14px. На полном экране док с чипом обновления не влезал именно так — замер дал
+       1711 px при 1683 доступных. Поэтому подписи режима просмотра уходят здесь, но только при
+       крупной плотности: при обычной они ничего не ломают вплоть до 1560 px. */
+    :root[data-density="roomy"] #vmGroup .mode-btn .lbl { display: none; }
+    :root[data-density="roomy"] #vmGroup .mode-btn { padding: 0 9px; }
+  }
+  @media (max-width: 1560px) {
+    /* 1573 px подписанного дока влезают только в ~1600. На этой ширине подписи режима просмотра
+       уходят раньше переключателя оболочки: переключить исходник на байткод можно Ctrl+2, а вот
+       «Разбор / Проект / Градиент» меняет весь экран, поэтому его подпись дороже. */
     #vmGroup .mode-btn .lbl { display: none; }
     #vmGroup .mode-btn { padding: 0 9px; }
+  }
+  @media (max-width: 1400px) {
+    .mode-btn .lbl { display: none; }
+    .mode-btn { padding: 0 9px; }
     .dock .btn.chrome .lbl { display: none; }
     .dock .btn.chrome { padding: 0 10px; }
     .dock .btn.glass .lbl { display: none; }
@@ -819,22 +846,106 @@
     .dock .sep { display: none; }
     .brand .beta { display: none; }
   }
-  @media (max-width: 1180px) {
-    /* переключатель режимов ужимается до иконок раньше всего — кнопки дока важнее */
-    .mode-btn .lbl { display: none; }
-    .mode-btn { padding: 0 9px; }
-    /* «Собрать JAR» — единственная chrome-кнопка с текстом в правом доке: пока подпись видна,
-       группа занимает 563px и док в обычном окне переносится. Иконка остаётся, имя — в подсказке
-       (title) и в описании для скринридера. */
-    .dock .btn.chrome .lbl { display: none; }
-    .dock .btn.chrome { padding: 0 10px; }
-    .dock-left #projKind { display: none; }
-  }
   @media (max-width: 1080px) {
     .breadcrumb .hchip { display: none; }
     .find-pill { width: 150px; }
     .side { flex-basis: 230px; width: 230px; }
   }
+
+  /* ===================================================================== движение
+     Раньше интерфейс менял состояние щелчком: панель возникала двумя кадрами, кнопка
+     под курсором дергалась. Здесь одна шкала на весь продукт: 120 мс на отклик (наведение,
+     нажатие), 200 мс на появление панели, 260 мс на крупное (окно настроек, главная).
+     Кривая одна и всегда ease-out — движение тормозит к концу, поэтому ничего не
+     пружинит и не сбивает клик. Трансформации и прозрачность раскладку не двигают,
+     но на время самопроверки оболочка вешает .notrans: снимки и замеры геометрии
+     обязаны сниматься в покое, а не на середине анимации. */
+  :root {
+    --ease: cubic-bezier(.22, .7, .3, 1);
+    --t-fast: .12s;
+    --t: .2s;
+    --t-slow: .26s;
+  }
+  @keyframes ru-fade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes ru-rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+  @keyframes ru-pop { from { opacity: 0; transform: translateY(10px) scale(.985) } to { opacity: 1; transform: none } }
+  @keyframes ru-slide { from { opacity: 0; transform: translateX(14px) } to { opacity: 1; transform: none } }
+  @keyframes ru-pulse { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: .4; transform: scale(1.4) } }
+  @keyframes ru-sweep { from { transform: translateX(-110%) } to { transform: translateX(320%) } }
+
+  /* смена темы и состояния фона — без вспышки: цвет переходит, а не переключается */
+  body, .dock, .panel, footer, .stage-head, .bottom, .side-head, .side-foot,
+  .dialog > .head, .dialog > .foot, .bpanel, .bar-edit, .empty, .note, .card {
+    transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), color var(--t) var(--ease);
+  }
+  .btn, .icon, .rb, .mode-btn, .tab, .ft, .chip, .hchip, .node, .z, .swatch,
+  .seg button, .dialog nav div, .grad .gdel, .grad .gcopy, .home-foot a {
+    transition: background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  /* отклик под курсором: при наведении кнопка приподнимается на 1px, при нажатии
+     возвращается и чуть сжимается — палец чувствует «нажали», а не «подпрыгнуло» */
+  .btn:hover:not(:disabled), .icon:hover:not(:disabled), .rb:hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:active:not(:disabled), .icon:active:not(:disabled), .rb:active:not(:disabled),
+  .mode-btn:active:not(:disabled), .tab:active, .ft:active, .chip:active, .z:active,
+  .seg button:active, .dialog nav div:active, .home-foot a:active { transform: translateY(0) scale(.975); }
+
+  /* появление того, что включается через display:none: анимация стартует сама,
+     когда элемент снова рисуют, поэтому JS для этого не нужен */
+  .overlay { animation: ru-fade var(--t) var(--ease); }
+  .dialog { animation: ru-pop var(--t-slow) var(--ease); }
+  .splitpane { animation: ru-slide var(--t) var(--ease); }
+  .bpanel { animation: ru-rise var(--t) var(--ease); }
+  .home { animation: ru-fade var(--t-slow) var(--ease); }
+  .home .hero { animation: ru-rise var(--t-slow) var(--ease) both; }
+  .home .home-foot { animation: ru-rise var(--t-slow) var(--ease) .06s both; }
+  .grad { animation: ru-rise var(--t) var(--ease); }
+  .toast div { animation: ru-slide var(--t) var(--ease); }
+  .toast div.out { animation: none; opacity: 0; transform: translateX(10px); transition: opacity var(--t) var(--ease), transform var(--t) var(--ease); }
+  .grid .card { animation: ru-rise var(--t) var(--ease) both; }
+  /* статус в нижнем баре менялся незаметно — теперь короткая подсветка, что текст новый */
+  #status.tick { animation: ru-fade var(--t) var(--ease); }
+
+  /* чип обновления дышит, пока есть релиз: это единственная кнопка, которую надо заметить */
+  .hchip.upd .udot { animation: ru-pulse 2.4s var(--ease) infinite; }
+  /* полоса прогресса: width уже переходил, добавляется блик, пока идёт работа */
+  .bar { position: relative; overflow: hidden; }
+  .bar i { transition: width var(--t) var(--ease); }
+  .bar.run::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 26%, transparent), transparent);
+    animation: ru-sweep 1.15s linear infinite;
+  }
+
+  /* --------------------------------------------------------------- polish */
+  /* Тонкий верхний блик: карточки и док перестают быть плоскими прямоугольниками,
+     но палитра тем не тронута — это один inset-слой на var(--text). */
+  .dock, .panel, footer { box-shadow: var(--shadow), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent); }
+  .card, .grad .gcolor { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 5%, transparent); }
+  /* скроллбары были системные, толстые и светлее темы; теперь они тонкие,
+     полупрозрачные и темнеют под курсором. Для .ftabs остаётся свои 5px. */
+  ::-webkit-scrollbar { width: 11px; height: 11px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--muted) 30%, transparent); background-clip: padding-box;
+    border: 3px solid transparent; border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--muted) 55%, transparent); background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:active { background: color-mix(in srgb, var(--accent) 60%, transparent); background-clip: padding-box; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  .ftabs::-webkit-scrollbar { height: 5px; }
+  html { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 34%, transparent) transparent; }
+  /* длинные тексты не рвутся посреди слова, а в дереве активный класс теперь виден
+     и по фону, и по полоске слева (полоска уже была, добавлен переход) */
+  .hero-lead, .note, .grad .gnote, .empty p, .upd-notes { text-wrap: pretty; }
+  .node.on { box-shadow: inset 2px 0 0 var(--accent), 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
+
+  /* человек или ОС просит меньше движения — отключаем всё, состояния остаются */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition-duration: .001s !important; }
+  }
+  /* режим самопроверки: .notrans замораживает кадр до замера */
+  .notrans *, .notrans *::before, .notrans *::after { animation: none !important; transition: none !important; }
 </style>
 </head>
 <body class="home-mode">
@@ -846,7 +957,7 @@
         <span class="brand-name">Ruin <b>DE</b></span>
         <span class="pill-tag">Decompiler</span>
         <span class="beta">Beta</span>
-        <span class="ver" id="verChip">0.1.1 rev9</span>
+        <span class="ver" id="verChip">0.1.1 rev10</span>
       </span>
       <span class="hchip" id="projChip" title="Открытый архив"><b id="projName">нет архива</b></span>
       <span class="hchip kind" id="projKind" title="Что открыто">java</span>

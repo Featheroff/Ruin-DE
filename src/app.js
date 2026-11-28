@@ -26,6 +26,10 @@
  * как есть. Формат и флаг живут в CFG.grad (идеи — из PR #1, OnixNine). И «Собрать jar»
  * больше не портит отредактированные классы: правка исходника в запись .class не пишется,
  * вместо этого приложение говорит, что класс надо собирать javac.
+ * Версия 0.1.1 rev10: интерфейс перестал щёлкать состояниями — наведение, нажатие, появление
+ * панелей, окна настроек, тосты и статус живут одной шкалой 120/200/260 мс (prefers-reduced-motion
+ * отключает всё). Плюс док больше не переносится в две строки на полном экране: подписи
+ * второстепенных кнопок уходят, когда ряд шире окна, а не когда окно стало узким.
  */
 (function (root) {
   "use strict";
@@ -69,14 +73,26 @@
     var s = $("status");
     s.textContent = t;
     s.style.color = kind === "bad" ? "var(--bad)" : kind === "warn" ? "var(--warn)" : "";
+    // Подпись состояния меняется незаметно, а по ней судят, что действие случилось.
+    // Перезапуск анимации — снять класс, заставить браузер перечитать геометрию (offsetWidth),
+    // иначе на второй одинаковой строке переход не стартовал бы.
+    s.classList.remove("tick");
+    void s.offsetWidth;
+    s.classList.add("tick");
   }
-  function prog(f) { $("prog").style.width = Math.round((f || 0) * 100) + "%"; }
+  function prog(f) {
+    var p = $("prog");
+    p.style.width = Math.round((f || 0) * 100) + "%";
+    // Блик по полосе — только пока работа идёт: на 0% и 100% он мелькал бы впустую.
+    if (p.parentNode) p.parentNode.classList.toggle("run", f > 0 && f < 1);
+  }
   function toast(t, kind) {
     var box = $("toast");
     if (!box) return;
     var n = el("div", kind, t);
     box.appendChild(n);
-    setTimeout(function () { n.style.opacity = "0"; n.style.transition = "opacity .3s"; }, 2600);
+    // уход через класс .out, а не style.opacity: тогда вход и выход описаны одним CSS-слоем
+    setTimeout(function () { n.classList.add("out"); }, 2600);
     setTimeout(function () { n.remove(); }, 3000);
     while (box.childNodes.length > 4) box.removeChild(box.firstChild);
   }
@@ -3274,7 +3290,11 @@
    * на сколько child вылез за правый край родителя и какие соседи пересеклись.
    */
   var LAYOUT_ROWS = [".dock", ".dock-left", ".dock-center", ".dock-right", ".stage-head",
-    ".side-head", ".side-tools", ".side-foot", ".chips", ".tabs", "footer", ".grad .gbar", ".grad .gcolor"];
+    ".side-head", ".side-tools", ".side-foot", ".chips", ".tabs", "footer", ".grad .gbar", ".grad .gcolor",
+    // Главная экран тоже «приложение», и наезд на нём виден не хуже: заголовок с версией,
+    // четыре кнопки, сетка клавиш и подвал со ссылкой на Telegram. Раньше мерились только
+    // ряды IDE, поэтому жалоба «в приложении ничего не изменилось» оставалась без цифр.
+    ".hero-top", ".hero-actions", ".hero-keys", ".home-foot"];
 
   function layoutName(k) {
     if (k.id) return "#" + k.id;
@@ -3530,7 +3550,7 @@
     themeIds: function () { return themeList().map(function (t) { return t.id; }); },
     goHome: function (on) {
       if (on === undefined) { goHomeScreen(); return this.info(); }
-      // true со аргументом = «покажи главную», включая выход из оболочки градиента/проекта:
+      // true с аргументом = «покажи главную», включая выход из оболочки градиента/проекта:
       // иначе selftest в градиенте жаловался бы, что home=true, а на экране всё та же вкладка.
       if (on && S.shell !== "de") setShell("de");
       setHome(!!on);
@@ -3547,6 +3567,77 @@
         author: h && h.querySelector(".home-foot b") ? h.querySelector(".home-foot b").textContent : null,
       };
     },
+    // --- движение (rev10) для --selftest: анимация считается живой, только если она
+    // разрешается (имя keyframes найдено в стилях), у кнопок объявлен переход и на середине
+    // твина браузер реально ведёт список анимаций. Ход: open -> (пауза ~100 мс) -> sample.
+    motion: function (op, arg) {
+      var want = ["ru-fade", "ru-rise", "ru-pop", "ru-slide", "ru-pulse", "ru-sweep"];
+      var have = {};
+      try {
+        var sheets = document.styleSheets || [];
+        for (var i = 0; i < sheets.length; i++) {
+          var rules;
+          try { rules = sheets[i].cssRules; } catch (e) { continue; }
+          if (!rules) continue;
+          for (var j = 0; j < rules.length; j++) {
+            var r = rules[j];
+            if (r.name && r.type === 7) have[r.name] = 1;
+            // keyframes внутри @media тоже считаются — часть правил лежит в условиях плотности
+            var inner = r.cssRules;
+            if (inner) for (var k = 0; k < inner.length; k++) {
+              var q = inner[k];
+              if (q.name && q.type === 7) have[q.name] = 1;
+            }
+          }
+        }
+      } catch (e) { }
+      var btn = document.querySelector(".dock .btn") || document.querySelector(".btn");
+      var cs = btn ? getComputedStyle(btn) : null;
+      var dlg = document.querySelector(".dialog");
+      var api = typeof document.getAnimations === "function";
+      var live = 0, names = [];
+      if (api) {
+        try {
+          var list = document.getAnimations({ subtree: true }) || [];
+          for (var m = 0; m < list.length; m++) {
+            var a = list[m];
+            if (a.playState === "running") {
+              live++;
+              if (names.length < 6) names.push(String(a.animationName || a.transitionProperty || "anim"));
+            }
+          }
+        } catch (e) { }
+      }
+      // Переход считается живым, если по transform и хотя бы одна длительность больше нуля.
+      var tween = !!cs && String(cs.transitionProperty).indexOf("transform") >= 0 &&
+        String(cs.transitionDuration).split(",").some(function (t) { return parseFloat(t) > 0; });
+      if (op === "freeze") {
+        document.documentElement.classList.add("notrans");
+        var f = btn ? getComputedStyle(btn) : null;
+        var frz = !f || String(f.transitionDuration).split(",").every(function (t) { return !(parseFloat(t) > 0); });
+        document.documentElement.classList.remove("notrans");
+        return { frozenOk: frz, after: !document.documentElement.classList.contains("notrans"), tween: tween, kf: want.filter(function (n) { return !have[n]; }).length === 0 };
+      }
+      return {
+        kf: want.filter(function (n) { return !have[n]; }).length === 0,
+        kfMissing: want.filter(function (n) { return !have[n]; }),
+        tprop: cs ? String(cs.transitionProperty) : "",
+        tdur: cs ? String(cs.transitionDuration) : "",
+        tween: tween,
+        api: api, live: live, names: names,
+        dlgOpacity: dlg && !document.getElementById("overlay").hidden ? String(getComputedStyle(dlg).opacity) : "",
+        reduced: !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches),
+        barRun: !!document.querySelector(".bar.run"),
+      };
+    },
+    motionOpen: function (page) {
+      if (!$("overlay").hidden) closeSettings();
+      // Без аргумента открылась бы текущая страница настроек — для замера это не важно,
+      // важно, что .dialog создан заново и его ru-pop стартует с нуля.
+      openSettings(page);
+      return { opened: !$("overlay").hidden };
+    },
+    motionClose: function () { closeSettings(); return $("overlay").hidden === true; },
     setCursor: function (kind, size, color) {
       CFG.cursor = kind;
       if (size) CFG.cursorSize = size;

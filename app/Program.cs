@@ -840,6 +840,11 @@ namespace RuinDE
                     Step(steps, "sweep");
                     await SelfTest.Sweep(core, _form, report);
 
+                    // Движение — после свипа: он мерит геометрию на замороженной анимации
+                    // (.notrans), а тут как раз нужно посмотреть, что без заморозки всё живое.
+                    Step(steps, "motion");
+                    await SelfTest.Motion(core, report);
+
                     Step(steps, "close");
                     report.closed = await SelfTest.Eval(core,
                         "(function(){var ok=RuinApp.close(true);return {ok:ok,entries:RuinApp.info().entries,tree:document.querySelectorAll('#tree .node').length};})()");
@@ -1683,6 +1688,9 @@ namespace RuinDE
             public object projErr { get; set; }
             public object projGoto { get; set; }
             public object layout { get; set; }
+            public object motion { get; set; }
+            public object motionLive { get; set; }
+            public string motionSkipped { get; set; }
             public object updateUi { get; set; }
             public object updateLive { get; set; }
             public object closed { get; set; }
@@ -2363,7 +2371,11 @@ namespace RuinDE
         {
             rep.uiProblems ??= new List<string>();
             var cp = form.ClientSize;
+            // Анимация входа сдвигает getBoundingClientRect на translateY, и замер «той же линии»
+            // дал бы фантомное наложение. На время прогона кадр замораживается, после — отпускается.
+            await Eval(core, "document.documentElement.classList.add('notrans')");
             var wasShell = Str(await Eval(core, "(function(){return {s:RuinApp.shell().shell};})()"), "s");
+            var wasHome = Str(await Eval(core, "(function(){return {h:RuinApp.homeInfo().home?'1':'0'};})()"), "h") == "1";
             // Меряем одну и ту же раскладку: Ui оставляет после себя «Проект», а там другой набор
             // рядов, и его проблемы смешались бы с декомпилятором. Градиент — вторая оболочка дока,
             // у него свои ряды (.grad .gbar, .grad .gcolor), их в «de» не измерить: скрытые блоки
@@ -2372,18 +2384,25 @@ namespace RuinDE
             // и шрифт 15px, т. е. тот же ряд на ~20% шире. Именно на этом ловили «наезд кнопок»,
             // когда окно развёрнуто, но интерфейс крупный.
             var seen = new List<object>();
-            foreach (var shell in new[] { "de", "grad" })
+            foreach (var shell in new[] { "home", "de", "grad" })
             {
-                await Eval(core, "RuinApp.shell('" + shell + "')");
+                // Главная мерится первой: на ней другой набор рядов (.hero-*, .home-foot), и без
+                // отдельного захода их было не измерить — RuinApp.shell() в home не приводит.
+                await Eval(core, "RuinApp.shell('" + (shell == "home" ? "de" : shell) + "')");
+                await Eval(core, "RuinApp.goHome(" + (shell == "home" ? "true" : "false") + ")");
                 foreach (var dens in new[] { "normal", "roomy" })
                 {
                     await Eval(core, "document.documentElement.setAttribute('data-density','" + dens + "')");
-                    foreach (int w in new[] { 1900, 1400, 1050 })
+                    foreach (int w in new[] { 2560, 1900, 1400, 1050 })
                     {
                         try { form.ClientSize = new System.Drawing.Size(w, Math.Max(620, cp.Height)); } catch { }
                         for (int pump = 0; pump < 3; pump++) { Application.DoEvents(); await Task.Delay(70); }
                         var r = await Eval(core, @"(function(){var l=RuinApp.layout();var d=l.rows.filter(function(x){return x.sel==='.dock';})[0];
-                          return {vw:l.vw,clash:l.clash,spill:l.spill,roll:l.roll,dockLines:d?d.lines:0,dockH:d?d.h:0,
+                          // deep — кто именно занимает место в группе: имя, смещение, ширина и строка ряда.
+                          // Без него видно только «док лёг в две строки», но не видно, из-за какой кнопки.
+                          var deep=['.dock-left','.dock-center','.dock-right'].map(function(s){var o=RuinApp.layout(s);
+                            return o?s.slice(1)+'['+o.kids.map(function(k){return k.n+'@'+k.x+'+'+k.w+(k.line>0?('#'+k.line):'');}).join(' ')+']':'';}).join(' ');
+                          return {vw:l.vw,clash:l.clash,spill:l.spill,roll:l.roll,dockLines:d?d.lines:0,dockH:d?d.h:0,deep:deep,
                           rows:l.rows.map(function(x){return x.sel+':'+x.w+'x'+x.h+(x.lines>1?('/'+x.lines+'стр'):'');}).join(' ')};})()");
                         int vw = (int)Math.Round(Num(r, "vw"));
                         int dockLines = (int)Math.Round(Num(r, "dockLines"));
@@ -2391,22 +2410,72 @@ namespace RuinDE
                         var spill = Arr(r, "spill");
                         // roll — это полосы со своей прокруткой (.tabs): контент не потерян, до него
                         // доезжают скроллом, поэтому в проблемы не пишем, но в отчёте оставляем видно.
-                        seen.Add(new { shell, dens, client = w, css = vw, clash = clash.Count, spill = spill.Count, roll = Arr(r, "roll").Count, dock = dockLines, lines = (int)Math.Round(Num(r, "dockH")), rows = Str(r, "rows") });
+                        seen.Add(new { shell, dens, client = w, css = vw, clash = clash.Count, spill = spill.Count, roll = Arr(r, "roll").Count, dock = dockLines, lines = (int)Math.Round(Num(r, "dockH")), deep = Str(r, "deep"), rows = Str(r, "rows") });
                         foreach (var c in clash) rep.uiProblems.Add("вёрстка " + shell + "/" + dens + " @" + vw + "px: " + c);
                         foreach (var s in spill) rep.uiProblems.Add("вёрстка " + shell + "/" + dens + " @" + vw + "px: " + s);
-                        // Главное по его жалобе: в развёрнутом окне (1900 px клиент при dpr 1.5 = 1267 CSS)
-                        // док обязан остаться одной строкой. В тесном окне перенос разрешён — это лучше,
-                        // чем обрезанные кнопки, но шапка IDE от этого растёт, поэтому порог проверяем.
-                        if (w >= 1900 && shell == "de" && dockLines > 1)
-                            rep.uiProblems.Add("док в развёрнутом окне лёг в " + dockLines + " строки (" + dens + ")");
+                        // Главное по его жалобе: в реально развёрнутом окне док обязан остаться
+                        // одной строкой. Экран здесь 2560×1600 при 150% — это 1707 CSS px, и
+                        // прежний порог «клиент 1900 px» (= 1267 CSS) его окна не касался, поэтому
+                        // меряем по CSS-ширине: всё, что шире 1700 px, считается полным экраном.
+                        // В тесном окне перенос разрешён — это лучше обрезанных кнопок, но шапка
+                        // IDE от этого растёт, поэтому порог проверяем отдельно.
+                        if (vw >= 1700 && shell == "de" && dockLines > 1)
+                            rep.uiProblems.Add("док на полном экране (" + vw + " CSS px) лёг в " + dockLines + " строки (" + dens + ")");
                     }
                 }
                 await Eval(core, "document.documentElement.setAttribute('data-density','normal')");
             }
             if (!string.IsNullOrEmpty(wasShell)) await Eval(core, "RuinApp.shell('" + wasShell + "')");
+            await Eval(core, "RuinApp.goHome(" + (wasHome ? "true" : "false") + ")");
+            await Eval(core, "document.documentElement.classList.remove('notrans')");
             try { form.ClientSize = cp; } catch { }
             for (int pump = 0; pump < 2; pump++) { Application.DoEvents(); await Task.Delay(60); }
             rep.layoutSweep = seen;
+        }
+
+        /// <summary>
+        /// rev10: плавность. Геометрия не доказывает, что анимации работают, поэтому тут три
+        /// проверки: имена keyframes реально разрешаются в стилях, у кнопки объявлен переход по
+        /// transform, и на середине твина браузер ведёт список запущенных анимаций. Твин окна
+        /// идёт 0.26 с, поэтому первый снимок — через 110 мс после открытия, второй — когда всё
+        /// уже должно лечь. Отдельно сверяем, что .notrans глушит переходы: иначе замеры вёрстки
+        /// и снимки ловили бы кадр «в полёте».
+        /// </summary>
+        public static async Task Motion(CoreWebView2 core, Report rep)
+        {
+            rep.uiProblems ??= new List<string>();
+            var before = await Eval(core, "RuinApp.motion()");
+            rep.motion = before;
+            var miss = Arr(before, "kfMissing");
+            if (miss.Count > 0) rep.uiProblems.Add("анимации: keyframes не найдены — " + string.Join(", ", miss));
+            if (!Truthy(before, "tween"))
+                rep.uiProblems.Add("анимации: у кнопки нет живого перехода по transform (property=" + (Str(before, "tprop") ?? "?") + ", duration=" + (Str(before, "tdur") ?? "?") + ")");
+
+            await Eval(core, "RuinApp.motionOpen()");
+            await Task.Delay(110);
+            var mid = await Eval(core, "RuinApp.motion()");
+            await Task.Delay(500);
+            var after = await Eval(core, "RuinApp.motion()");
+            await Eval(core, "RuinApp.motionClose()");
+            rep.motionLive = new
+            {
+                liveMid = (int)Math.Round(Num(mid, "live")),
+                liveEnd = (int)Math.Round(Num(after, "live")),
+                opacityMid = Str(mid, "dlgOpacity"),
+                opacityEnd = Str(after, "dlgOpacity"),
+                names = Arr(mid, "names")
+            };
+            if (!Truthy(mid, "api")) { rep.motionSkipped = "нет document.getAnimations"; return; }
+            if ((int)Math.Round(Num(mid, "live")) == 0)
+                rep.uiProblems.Add("анимации: открытое окно не анимируется (getAnimations пуст)");
+            string om = Str(mid, "dlgOpacity") ?? "", oe = Str(after, "dlgOpacity") ?? "";
+            if (om.Length == 0 || oe.Length == 0) rep.uiProblems.Add("анимации: окно не отдало opacity при замере");
+            else if (om == "1") rep.uiProblems.Add("анимации: окно на середине твина уже непрозрачно (opacity=" + om + ")");
+            else if (oe != "1") rep.uiProblems.Add("анимации: окно так и не доехало до opacity 1 (" + oe + ")");
+
+            var frozen = await Eval(core, "RuinApp.motion('freeze')");
+            if (!Truthy(frozen, "frozenOk")) rep.uiProblems.Add("анимации: .notrans не глушит переходы");
+            if (!Truthy(frozen, "after")) rep.uiProblems.Add("анимации: .notrans не снялся после замера");
         }
 
         /// <summary>Вложенный объект отчёта страницы — чтобы читать gap:{px:0}.</summary>
@@ -2467,6 +2536,9 @@ namespace RuinDE
         public static async Task Shots(CoreWebView2 core, Form form, string dir, string projDir, Report report)
         {
             try { Directory.CreateDirectory(dir); } catch { }
+            // Кадр снимается замороженным: PrintWindow берёт то, что уже скомпоновано, и без
+            // .notrans половина снимков ловила бы анимацию входа на середине (полупрозрачный док).
+            await Eval(core, "document.documentElement.classList.add('notrans')");
             void Shot(string name)
             {
                 string file = Path.Combine(dir, "shot-" + name + ".png");

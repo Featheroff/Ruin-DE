@@ -206,6 +206,6 @@
     stopList: stopList, stopName: stopName, nextStop: nextStop,
     code: code, bungee: bungee, mini: mini, mmEscape: mmEscape, build: build, clampHex: clampHex,
     DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
-    version: "0.1.1-rev9",
+    version: "0.1.1-rev10",
   };
 });
