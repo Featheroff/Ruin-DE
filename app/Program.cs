@@ -1630,6 +1630,10 @@ namespace RuinDE
             public object gradLeft { get; set; }
             public object gradAdd { get; set; }
             public object gradDel { get; set; }
+            public object gradMm { get; set; }
+            public object gradMmEsc { get; set; }
+            public object gradMmRaw { get; set; }
+            public object gradMmUi { get; set; }
             public object homeBtn { get; set; }
             public object cursor { get; set; }
             public object settings { get; set; }
@@ -1717,7 +1721,7 @@ namespace RuinDE
             catch { return "?"; }
         }
 
-        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов (rev7, rev8).</summary>
+        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов и MiniMessage (rev7, rev8, rev9).</summary>
         public static async Task Ui(CoreWebView2 core, Report report, string outDir, bool projBuild = false)
         {
             var bad = new List<string>();
@@ -2096,6 +2100,58 @@ namespace RuinDE
             if (Num(report.gradDel, "n") != 3 || Num(report.gradDel, "fields") != 3)
                 bad.Add("крестик не убрал цвет: " + Snip(report.gradDel));
             if (!Truthy(report.gradDel, "ok")) bad.Add("после удаления цвета вывод забракован: " + Snip(report.gradDel));
+
+            // rev9: MiniMessage — компактный <gradient:...>; старая посимвольная строка при этом
+            // остаётся доступной (hex), а поле вывода показывает выбранный формат.
+            report.gradMm = await Eval(core, @"(function(){
+              var r=RuinApp.gradient({format:'mini',stops:['#22aa66','#ff66aa'],text:'Feather Hub'});
+              var g=document.querySelector('.grad .gout');
+              return {ok:r.ok,format:r.format,out:r.out,hex:r.hex,mm:r.mm,domSync:r.domSync,
+                      screen:g?g.value:null};})()");
+            if (!Truthy(report.gradMm, "ok")) bad.Add("MiniMessage забракован движком: " + Snip(report.gradMm));
+            if (Str(report.gradMm, "format") != "mini") bad.Add("формат не переключился на MiniMessage: " + Snip(report.gradMm));
+            if ((Str(report.gradMm, "out") ?? "") != "<gradient:#22AA66:#FF66AA>Feather Hub</gradient>")
+                bad.Add("MiniMessage собран не так: " + Snip(report.gradMm));
+            if ((Str(report.gradMm, "hex") ?? "").Length != 11 * 8 + 11)
+                bad.Add("старая посимвольная строка пропала при MiniMessage: " + Snip(report.gradMm));
+            if (!Truthy(report.gradMm, "domSync") || (Str(report.gradMm, "screen") ?? "") != (Str(report.gradMm, "out") ?? ""))
+                bad.Add("поле вывода не показало MiniMessage: " + Snip(report.gradMm));
+
+            // '<' в тексте не должен закрыть тег; галочка «не экранировать» — осознанное исключение.
+            report.gradMmEsc = await Eval(core, @"(function(){
+              var a=RuinApp.gradient({text:'a<b\\c'});
+              var e=document.querySelector('.grad .gescape');
+              return {out:a.out,checked:!!(e&&e.checked),disabled:!!(e&&e.disabled)};})()");
+            if ((Str(report.gradMmEsc, "out") ?? "") != "<gradient:#22AA66:#FF66AA>a\\<b\\\\c</gradient>")
+                bad.Add("MiniMessage не экранировал < или \\: " + Snip(report.gradMmEsc));
+            if (Truthy(report.gradMmEsc, "checked") || Truthy(report.gradMmEsc, "disabled"))
+                bad.Add("галочка «не экранировать» при MiniMessage не в рабочем состоянии: " + Snip(report.gradMmEsc));
+
+            report.gradMmRaw = await Eval(core, @"(function(){
+              var e=document.querySelector('.grad .gescape');if(!e)return {none:1};
+              e.click();var r=RuinApp.gradient(null);
+              return {checked:e.checked,escape:r.escape,out:r.out};})()");
+            if (!Truthy(report.gradMmRaw, "checked") || Truthy(report.gradMmRaw, "escape"))
+                bad.Add("галочка «не экранировать» не отключила экранирование: " + Snip(report.gradMmRaw));
+            if ((Str(report.gradMmRaw, "out") ?? "") != "<gradient:#22AA66:#FF66AA>a<b\\c</gradient>")
+                bad.Add("при выключенном экранировании текст изменён: " + Snip(report.gradMmRaw));
+
+            // Переключатель в интерфейсе, а не только API: клик по «MiniMessage» и обратно.
+            report.gradMmUi = await Eval(core, @"(function(){
+              RuinApp.gradient({text:'Feather Hub',escape:true});
+              var b=document.querySelector('.grad .gfmtbtn[data-fmt=mini]');if(!b)return {none:1};
+              b.click();var r=RuinApp.gradient(null);
+              var on=b.classList.contains('on');
+              var h=document.querySelector('.grad .gfmtbtn[data-fmt=hex]');if(h)h.click();
+              var back=RuinApp.gradient(null);
+              return {format:r.format,on:on,back:back.format,backHex:back.out};})()");
+            if (Str(report.gradMmUi, "format") != "mini" || !Truthy(report.gradMmUi, "on"))
+                bad.Add("переключатель не включил MiniMessage: " + Snip(report.gradMmUi));
+            if (Str(report.gradMmUi, "back") != "hex" || (Str(report.gradMmUi, "backHex") ?? "").Length != 11 * 8 + 11)
+                bad.Add("переключатель не вернул &#RRGGBB: " + Snip(report.gradMmUi));
+
+            // Дальше проверки rev8 снова ждут посимвольный формат.
+            await Eval(core, "RuinApp.gradient({format:'hex',escape:true,text:'Feather Hub',stops:['#54daf4','#545eb6']})");
 
             // Кнопка «Домой» из вкладки: в rev7 она только ставила флаг, а show() рисовал ту же
             // вкладку. Проверяем настоящим кликом и что на экране действительно главная.

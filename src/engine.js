@@ -1108,6 +1108,6 @@
     annotationText: annotationText, floatLit: floatLit, doubleLit: doubleLit, longLit: longLit,
     parseYaml: parseYaml, parseManifest: parseManifest, zipStore: zipStore, crc32: crc32, decodeSmart: decodeSmart,
     OP: OP, OPNAME: OPNAME, ATYPE: ATYPE, IF_COND: IF_COND, CMP_COND: CMP_COND, BINARY: BINARY, NEG: NEG, CAST: CAST, MH_KIND: MH_KIND, TAG: TAG,
-    version: "0.1.1-rev8",
+    version: "0.1.1-rev9",
   };
 });

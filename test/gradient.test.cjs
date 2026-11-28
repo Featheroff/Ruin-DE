@@ -116,6 +116,7 @@ test("дефолты вкладки: градиент виден сразу, н�
   assert.equal(r.first, G.DEFAULTS.a, "первый знак = начальный цвет дефолта");
   assert.equal(r.last, G.DEFAULTS.b);
   assert.ok(G.DEFAULTS.text.length, "в поле по умолчанию что-то есть — иначе экран пустой");
+  assert.equal(r.mm, "<gradient:#54DAF4:#545EB6>Feather Hub</gradient>", "дефолт собирается и в MiniMessage");
   assert.ok(isHex(G.DEFAULTS.a) && isHex(G.DEFAULTS.b), "дефолты — hex в шесть цифр, их принимает и поле цвета");
   assert.deepEqual([G.DEFAULTS.a, G.DEFAULTS.b], ["#54daf4", "#545eb6"], "те же цвета, что на странице-оригинале");
 });
@@ -186,4 +187,50 @@ test("units() и build() считаются по одному тексту", () 
     assert.equal(r.units, G.units(t).length);
     assert.ok(r.colors.every(isHex) || !r.colors.length, t + ": все цвета валидны");
   }
+});
+
+/* ------------------------------------------------ MiniMessage (rev9) ---- */
+
+test("MiniMessage: компактный градиент на все опорные цвета", () => {
+  const two = G.build({ a: "#54daf4", b: "#545eb6", text: "Feather Hub" });
+  assert.equal(two.mm, "<gradient:#54DAF4:#545EB6>Feather Hub</gradient>");
+  assert.equal(
+    G.build({ a: "#54daf4", b: "#545eb6", text: "Feather Hub", lower: true }).mm,
+    "<gradient:#54daf4:#545eb6>Feather Hub</gradient>",
+    "hex строчными переходит и в MiniMessage"
+  );
+  // Больше двух опорных — это просто больше аргументов тега, по одному на цвет.
+  assert.equal(
+    G.build({ stops: ["#00ff00", "#0000ff", "#ff0000"], text: "ABCDE" }).mm,
+    "<gradient:#00FF00:#0000FF:#FF0000>ABCDE</gradient>"
+  );
+  // Эмодзи остаётся в тексте целиком: MiniMessage считает знаки сам.
+  assert.equal(
+    G.build({ a: "#ff0000", b: "#00ff00", text: "a😀b" }).mm,
+    "<gradient:#FF0000:#00FF00>a😀b</gradient>"
+  );
+  // Старый посимвольный вывод никуда не исчез: им пользуются по умолчанию.
+  assert.ok(two.out.startsWith("&#"), two.out);
+  assert.equal(two.out.length, 11 * 8 + 11);
+});
+
+test("MiniMessage: '<' и обратный слэш экранируются, галочка это отключает", () => {
+  const esc = G.build({ a: "#000000", b: "#ffffff", text: "a<b\\c" });
+  assert.equal(esc.mm, "<gradient:#000000:#FFFFFF>a\\<b\\\\c</gradient>");
+  const raw = G.build({ a: "#000000", b: "#ffffff", text: "a<b\\c", escape: false });
+  assert.equal(raw.mm, "<gradient:#000000:#FFFFFF>a<b\\c</gradient>");
+  // Закрывающий тег внутри текста не должен закрыть градиент раньше времени.
+  assert.equal(
+    G.build({ a: "#000000", b: "#ffffff", text: "</gradient>" }).mm,
+    "<gradient:#000000:#FFFFFF>\\</gradient></gradient>"
+  );
+  assert.equal(G.mmEscape("a<b\\c"), "a\\<b\\\\c");
+});
+
+test("MiniMessage: пустой текст и битый цвет не дают пустого тега", () => {
+  assert.equal(G.build({ text: "" }).mm, "", "пустой текст — пустая строка, а не <gradient>…</gradient>");
+  assert.equal(G.build({ a: "не цвет", b: "#545eb6", text: "x" }).mm, "");
+  assert.equal(G.mini(["#54daf4", "#545eb6"], "x"), "<gradient:#54DAF4:#545EB6>x</gradient>");
+  assert.equal(G.mini(["мусор", "#545eb6"], "x"), "", "битый цвет не превращается в чёрный");
+  assert.equal(G.mini([], "x"), "");
 });

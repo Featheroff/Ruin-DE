@@ -14,6 +14,10 @@
  * Форма {a,b} читается по-прежнему, это те же stops[0] и stops[last]: экран, selftest и
  * сохранённые настройки старых версий не должны был сломаться из-за новой кнопки.
  *
+ * С rev9 есть второй, компактный вывод для MiniMessage (Paper/Adventure):
+ * <gradient:#a:#b:#c>текст</gradient>. Цвета считаются тем же ramp, а сам градиент
+ * раскладывает принимающий плагин. Текст по умолчанию экранируется: '<' — начало тега.
+ *
  * Почему это отдельный UMD-файл, а не строки внутри src/app.js: длину вывода, равенство
  * концов выбранным цветам и то, что пробелы и эмодзи не теряются, обязан проверять тест
  * (test/gradient.test.cjs). Глазами в окне этого не видно — строка всё равно «красивая».
@@ -124,28 +128,50 @@
     return "&x&" + h.split("").join("&");
   }
 
-  // Вход: {text, a, b, stops, lower}. Выход: {ok, out, parts, colors, stops, count, units, codes,
-  // chars, first, last, error}. parts — [{ch, code, color}] для живого превью, out — то, что
-  // уходит в буфер. a/b всегда первый и последний опорный: их читает selftest и старые вызовы.
+  // MiniMessage (Paper/Adventure): <gradient:#a:#b:#c>текст</gradient>. Внутри тега цвета идут
+  // через ':', сколько опорных — столько аргументов; регистр hex любой. '<' в тексте начинает
+  // тег, поэтому по умолчанию он и обратный слэш экранируются. escape:false оставляет текст
+  // как есть — это нужно, когда человек осознанно вставляет в него свои MiniMessage-теги.
+  function mmEscape(text) {
+    return String(text == null ? "" : text).replace(/\\/g, "\\\\").replace(/</g, "\\<");
+  }
+
+  function mini(list, text, lower, escape) {
+    var cs = (list || []).map(hex);
+    if (!cs.length) return "";
+    for (var i = 0; i < cs.length; i++) if (!cs[i]) return "";
+    var t = String(text == null ? "" : text);
+    if (!t) return "";
+    return "<gradient:" + cs.map(function (c) { return lower ? c : c.toUpperCase(); }).join(":") + ">" +
+      (escape === false ? t : mmEscape(t)) + "</gradient>";
+  }
+
+  // Вход: {text, a, b, stops, lower, escape}. Выход: {ok, out, mm, parts, colors, stops, count,
+  // units, codes, chars, first, last, error}. parts — [{ch, code, color}] для живого превью,
+  // out — текущая посимвольная запись, mm — компактный MiniMessage. a/b всегда первый и
+  // последний опорный: их читает selftest и старые вызовы.
   function build(o) {
     var opt = o || {};
     var raw = stopList(opt);
     var cols = raw.map(hex);
     var miss = [];
     for (var i = 0; i < cols.length; i++) if (!cols[i]) miss.push(stopName(i, cols.length));
-    var list = units(opt.text == null ? DEFAULTS.text : opt.text);
+    var text = opt.text == null ? DEFAULTS.text : opt.text;
+    var list = units(text);
     var lower = !!opt.lower;
+    var escape = opt.escape !== false;
     var colors = ramp(cols, list.length);
     var parts = list.map(function (ch, j) { return { ch: ch, color: colors[j], code: code(colors[j], lower) }; });
     var res = {
       ok: !miss.length,
-      a: cols[0] || null, b: cols[cols.length - 1] || null, lower: lower,
+      a: cols[0] || null, b: cols[cols.length - 1] || null, lower: lower, escape: escape,
       stops: cols, count: cols.length,
       parts: parts, colors: colors,
       units: list.length,
       chars: list.join("").length,
       codes: miss.length ? 0 : parts.length,
       out: miss.length ? "" : parts.map(function (p) { return p.code + p.ch; }).join(""),
+      mm: miss.length ? "" : mini(cols, text, lower, escape),
       first: colors.length ? colors[0] : null,
       last: colors.length ? colors[colors.length - 1] : null,
     };
@@ -169,8 +195,8 @@
   return {
     hex: hex, rgb: rgb, toHex: toHex, steps: steps, ramp: ramp, units: units,
     stopList: stopList, stopName: stopName, nextStop: nextStop,
-    code: code, bungee: bungee, build: build, clampHex: clampHex,
+    code: code, bungee: bungee, build: build, mmEscape: mmEscape, mini: mini, clampHex: clampHex,
     DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
-    version: "0.1.1-rev8",
+    version: "0.1.1-rev9",
   };
 });
