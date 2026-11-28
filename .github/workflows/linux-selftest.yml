@@ -145,6 +145,51 @@ jobs:
               });
           '
 
+      - name: снимки интерфейса (Xvfb + imagemagick)
+        if: always()
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          # Жалоба тестировщика — «наезд кнопок даже на весь экран». Числа из самопроверки
+          # говорят «где», а кадры — «как». Снимаем настоящее окно Photino при четырёх размерах
+          # и в двух вкладках дока: xdotool меняет размер, import рисует весь экран.
+          sudo apt-get install -y --no-install-recommends imagemagick xdotool
+          mkdir -p "$RUNNER_TEMP/shots"
+          Xvfb :99 -screen 0 1600x900x24 >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          export DISPLAY=:99
+          ./dist-linux/Ruin-DE "$RUNNER_TEMP/ruin-sample.jar" >"$RUNNER_TEMP/app.log" 2>&1 &
+          app=$!
+          wid=""
+          for i in $(seq 1 45); do
+            wid=$(xdotool search --onlyvisible --name 'Ruin' 2>/dev/null | head -1)
+            [ -n "$wid" ] && break
+            sleep 1
+          done
+          if [ -z "$wid" ]; then
+            echo "окно не появилось — последние строки лога:"; tail -n 20 "$RUNNER_TEMP/app.log"
+            kill $app 2>/dev/null || true
+            exit 1
+          fi
+          echo "окно $wid · $(xdotool getwindowgeometry "$wid" | tr '\n' ' ')"
+          shot() {
+            sleep 2
+            import -window root "$RUNNER_TEMP/shots/$1.png" 2>/dev/null
+            echo "$1 · $(identify -format '%wx%h' "$RUNNER_TEMP/shots/$1.png" 2>/dev/null) · $([ -s "$RUNNER_TEMP/shots/$1.png" ] && echo ok || echo ПУСТО)"
+          }
+          xdotool windowactivate --sync "$wid";               shot 01-start
+          xdotool windowmaximize --sync "$wid";              shot 02-max
+          xdotool windowsize --sync "$wid" 1280 800;         shot 03-1280
+          xdotool windowsize --sync "$wid" 980 700;          shot 04-980
+          xdotool windowsize --sync "$wid" 760 620;          shot 05-760
+          xdotool windowsize --sync "$wid" 1600 900;         sleep 1
+          xdotool key --clearmodifiers alt+g;                shot 06-grad
+          xdotool windowsize --sync "$wid" 900 640;          shot 07-grad-900
+          xdotool windowsize --sync "$wid" 700 600;          shot 08-grad-700
+          kill $app 2>/dev/null || true
+          ls -l "$RUNNER_TEMP/shots"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -152,4 +197,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ruin-de-selftest.json
             ${{ runner.temp }}/ruin-sample.jar
+            ${{ runner.temp }}/shots
+            ${{ runner.temp }}/app.log
           if-no-files-found: ignore

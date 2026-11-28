@@ -187,3 +187,41 @@ test("units() и build() считаются по одному тексту", () 
     assert.ok(r.colors.every(isHex) || !r.colors.length, t + ": все цвета валидны");
   }
 });
+
+// MiniMessage — третий формат, его просят Paper-серверы. Синтаксис тега сверен со
+// справочником формата MiniMessage (Adventure): <gradient:[color1]:[color...]:[phase]>,
+// «a list of 1 to n colors, either hex or named colors». Там же правило экранирования:
+// в plain text «tag open characters (<) can be escaped with a leading backslash».
+test("mini: тег со списком опорных цветов и текстом внутри", () => {
+  assert.equal(G.mini(["#54DAF4", "#545EB6"], "Feather Hub"),
+    "<gradient:#54daf4:#545eb6>Feather Hub</gradient>",
+    "hex строчными, цвета по порядку, закрывающий тег обязателен");
+  assert.equal(G.mini(["#54daf4", "#545eb6", "#f45d9e", "#f4a83d"], "AB"),
+    "<gradient:#54daf4:#545eb6:#f45d9e:#f4a83d>AB</gradient>",
+    "четыре опорных цвета — четыре в списке, MiniMessage сам их интерполирует");
+  assert.equal(G.mini(["abc"], "x"), "<gradient:#aabbcc>x</gradient>", "короткая форма разворачивается и здесь");
+});
+
+test("mini: угловая скобка в тексте экранируется, остальное остаётся как есть", () => {
+  assert.equal(G.mini(["#ff0000"], "<red>привет"), "<gradient:#ff0000>\\<red>привет</gradient>");
+  assert.equal(G.mini(["#ff0000"], "a > b"), "<gradient:#ff0000>a > b</gradient>", "> тег не открывает");
+  assert.equal(G.mini(["#ff0000"], "a\\b"), "<gradient:#ff0000>a\\b</gradient>", "одиночный слэш не наша забота");
+});
+
+test("mini: битые цвета выбрасываются, без цветов тега нет", () => {
+  assert.equal(G.mini(["#54daf4", "red", "", null], "ok"), "<gradient:#54daf4>ok</gradient>");
+  assert.equal(G.mini(["red", "не цвет"], "ok"), "", "нечего вставлять в тег — пустая строка, а не <gradient:>");
+  assert.equal(G.mini([], "ok"), "");
+});
+
+test("mini: build() отдаёт третий формат вместе с первыми двумя", () => {
+  const r = G.build({ stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
+  assert.equal(r.mini, "<gradient:#54daf4:#545eb6>Feather Hub</gradient>");
+  assert.ok(r.out.startsWith("&#54DAF4F"), "основной формат от появления mini не изменился");
+  const low = G.build({ stops: ["#54daf4", "#545eb6"], text: "AB", lower: true });
+  assert.equal(low.mini, "<gradient:#54daf4:#545eb6>AB</gradient>", "переключатель регистра касается кодов, не тега");
+  assert.equal(G.build({ stops: ["#54daf4", "#545eb6"], text: "" }).mini, "", "пустой текст — пустой результат");
+  assert.equal(G.build({ stops: ["red", "#545eb6"], text: "AB" }).mini, "", "при битом цвете mini обязан быть пустым");
+  assert.equal(G.build({ stops: ["#54daf4", "#545eb6"], text: "<b>" }).mini,
+    "<gradient:#54daf4:#545eb6>\\<b></gradient>");
+});

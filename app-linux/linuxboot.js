@@ -223,6 +223,13 @@
       var want = 11 * 8 + 11;
       step(rep, "длина вывода 8 символов на знак", r && r.out && r.out.length === want, r && r.out && r.out.length + " вместо " + want);
       step(rep, "второй формат 14 символов на знак", r && r.alt && r.alt.length === 11 * 14, r && r.alt && r.alt.length);
+      // rev9: MiniMessage — третий формат, его просят Paper-серверы. Проверяем тег целиком:
+      // порядок цветов, строчный hex и текст внутри. «Похоже на градиент» тут ничего не значит.
+      step(rep, "MiniMessage-тег собран", r && r.mini === "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>", r && r.mini);
+      var gm = document.querySelector(".grad .gmini");
+      step(rep, "поле MiniMessage в DOM", !!gm && gm.value === r.mini, gm ? String(gm.value).slice(0, 46) : "нет .grad .gmini");
+      step(rep, "кнопка копирования MiniMessage есть", !!document.querySelector(".grad .gminicopy"), "нет .grad .gminicopy");
+      step(rep, "поле MiniMessage не заблокировано", !!gm && !gm.disabled, gm ? "disabled" : "нет поля");
       step(rep, "концы равны выбранным цветам", r && r.first === "#22aa66" && r.last === "#ff66aa", r && r.first + "→" + r.last);
       var dom = document.querySelector(".grad .gout");
       step(rep, "поле вывода в DOM", !!dom && dom.value === r.out, dom ? dom.value.slice(0, 40) : "нет .grad .gout");
@@ -230,9 +237,16 @@
       note(rep, "копирование", (c && c.proof) + " · copied=" + (c && c.copied));
       step(rep, "копирование не враньё", !!(c && (c.proof === "execCommand" || c.proof === "clipboard" || c.copied === false)),
         JSON.stringify(c && { proof: c.proof, copied: c.copied }));
+      // Кнопка MiniMessage — отдельная дорога: человек жмёт её, ожидая тег, а не строку кодов.
+      var cm = RuinApp.gradient("copy:mini");
+      note(rep, "копирование MiniMessage", (cm && cm.proof) + " · copied=" + (cm && cm.copied));
+      step(rep, "копирование MiniMessage не враньё", !!(cm && (cm.proof === "execCommand" || cm.proof === "clipboard" || cm.copied === false)),
+        JSON.stringify(cm && { proof: cm.proof, copied: cm.copied }));
+      step(rep, "кнопка MiniMessage работает с тегом", !!(cm && cm.mini === "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>"),
+        JSON.stringify(cm && { proof: cm.proof, copied: cm.copied, mini: String(cm.mini || "").slice(0, 40) }));
       var bad = RuinApp.gradient({ a: "не цвет" });
       step(rep, "битый цвет назван ошибкой", !!(bad && !bad.ok && bad.error), JSON.stringify(bad && { ok: bad.ok, error: bad.error }));
-      step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt), bad && bad.out + "|" + bad.alt);
+      step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt && !bad.mini), bad && bad.out + "|" + bad.alt + "|" + bad.mini);
 
       // rev8: несколько опорных цветов — проверяем кнопкой, и кнопка «Домой» прямо из вкладки.
       RuinApp.gradient({ stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
@@ -247,11 +261,15 @@
         m && m.out.length + " вместо " + (11 * 8 + 11));
       step(rep, "концы равны первому и последнему опорному", !!(m && m.first === "#54daf4" && m.last === "#f4a83d"),
         m && m.first + "→" + m.last);
+      step(rep, "тег перечисляет все опорные цвета", !!(m && m.mini === "<gradient:#54daf4:#545eb6:#f45d9e:#f4a83d>Feather Hub</gradient>"),
+        m && String(m.mini).slice(0, 64));
       var gd = document.querySelector(".grad .gdel:not([hidden])");
       if (gd) gd.click();
       var m2 = RuinApp.gradient(null);
       step(rep, "крестик убрал цвет", !!(gd && m2 && m2.count === 3),
         (m2 && m2.count) + " · " + (gd ? "кнопка есть" : "кнопки .gdel нет"));
+      step(rep, "крестик убрал цвет и из тега", !!(m2 && (String(m2.mini).match(/#[0-9a-f]{6}/g) || []).length === 3),
+        m2 && String(m2.mini).slice(0, 64));
       RuinApp.gradient({ stops: ["#54daf4", "#545eb6"] });
       var hb = document.getElementById("btnHome");
       if (hb) hb.click();
@@ -262,6 +280,22 @@
       RuinApp.shell("grad");
       var back = RuinApp.shell("de");
       step(rep, "возврат в декомпилятор", !!(back && back.shell === "de" && !back.grad), JSON.stringify(back));
+
+      // Вёрстка. Именно на это жалуются Linux-пользователи («наезд кнопок»), и именно
+      // её нельзя увидеть с Windows-машины: здесь другие шрифт и движок, поэтому
+      // самопроверка печатает пиксели, а не ждёт скриншот.
+      var L = RuinApp.layout();
+      note(rep, "окно", L.vw + "×" + L.vh + " · dpr " + L.dpr + " · эталонная строка " + L.fontPx + "px · gap " + L.gap.px + "px (css: " + L.gap.css + ")");
+      note(rep, "ряды (декомпилятор)", JSON.stringify(L.rows));
+      step(rep, "движок понимает flex-gap", !!L.gap.ok, "gap " + L.gap.px + "px вместо 10px · css " + L.gap.css);
+      step(rep, "в доке кнопки не наползают", !L.clash.length, L.clash.slice(0, 6).join(" / "));
+      step(rep, "в доке ничего не вылезает за край ряда", !L.spill.length, L.spill.slice(0, 6).join(" / "));
+      RuinApp.shell("grad");
+      var Lg = RuinApp.layout();
+      note(rep, "ряды (градиент)", JSON.stringify(Lg.rows));
+      step(rep, "в градиенте кнопки не наползают", !Lg.clash.length, Lg.clash.slice(0, 6).join(" / "));
+      step(rep, "в градиенте ничего не вылезает за край ряда", !Lg.spill.length, Lg.spill.slice(0, 6).join(" / "));
+      RuinApp.shell("de");
 
       // Круг по нативной части: fs, toolchain, сохранение файла без диалога.
       if (cmd.root) {

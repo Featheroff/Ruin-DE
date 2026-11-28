@@ -20,6 +20,10 @@
  * Версия 0.1.1 rev8: в «Градиенте» кнопка «Добавить Цвета» — опорных цветов может быть от двух
  * до восьми (кусочки интерполяции по отрезкам, CFG.grad.stops), а кнопка «Домой» в доке теперь
  * действительно ведёт на главную страницу и из градиента, и из оболочки проекта.
+ * Версия 0.1.1 rev9: «Градиент» отдаёт третий формат — MiniMessage
+ * <gradient:#rrggbb:#rrggbb>текст</gradient> (просили владельцы Paper-серверов), а «Собрать
+ * jar» больше не портит отредактированные классы: правка исходника в запись .class не
+ * пишется, вместо этого приложение говорит, что класс надо собирать javac.
  */
 (function (root) {
   "use strict";
@@ -1082,7 +1086,8 @@
       bar.appendChild(el("b", null, "правка"));
       var st = el("span", null, S.edits[rec.e.name] != null ? "изменён" : "как в оригинале");
       bar.appendChild(st);
-      bar.appendChild(el("span", "hint", "заметки декомпилятора: " + (r.notes || []).length + " · Ctrl+S — запомнить, Ctrl+E — выйти из правки"));
+      bar.appendChild(el("span", "hint", "заметки декомпилятора: " + (r.notes || []).length + " · Ctrl+S — запомнить, Ctrl+E — выйти из правки" +
+        (/\.class$/i.test(rec.e.name) ? " · в «Собрать jar» эта правка не попадёт: там байткод, а здесь исходник — соберите его javac" : "")));
       bar.appendChild(el("span", "grow"));
       var bd = el("button", "btn", "различия");
       bd.onclick = function () { setBottom(true, "edit"); };
@@ -1810,18 +1815,35 @@
     })();
   }
 
-  /** Копия архива: оригинальные байты + ваши правки текстовых файлов (без сжатия). */
+  /**
+   * Копия архива: оригинальные байты + ваши правки текстовых файлов (без сжатия).
+   *
+   * Правку класса сюда НЕ кладём. S.edits ключуется именем записи, а в редакторе класса
+   * лежит восстановленный Java-исходник: если записать его вместо байтов, в jar окажется
+   * текст «package …» под именем .class — файл перестанет быть классом, не откроется ни в
+   * одном декомпиляторе и уронит плагин при загрузке. Именно на это жаловались: «после
+   * редактирования и сборки jar ломается отредактированный класс». Класс правится другим
+   * путём — «Экспорт zip» исходников и обычный javac/Maven; сколько классов так ждёт,
+   * говорим прямо в статусе.
+   */
   function buildJar() {
     if (!S.arc) return null;
     var list = S.arc.entries.filter(function (e) { return !e.dir; });
-    var files = [], patched = 0, signed = 0;
+    var files = [], patched = 0, signed = 0, clsEdits = 0;
     status("собираю архив …");
     prog(0);
     for (var i = 0; i < list.length; i++) {
-      var e = list[i], data;
+      // `data` обязан обнуляться на каждом шаге: `var data` без инициализатора во втором витке
+      // цикла НЕ сбрасывает значение, и запись получала байты ПРЕДЫДУЩЕЙ записи. Именно так
+      // в rev8 и раньше «собрать jar» ломал классы: в Ctx.class лежал текст MANIFEST.MF, а в
+      // plugin.yml — config.yml. Архив после этого не открывает ни один декомпилятор.
+      var e = list[i], data = null, isCls = /\.class$/i.test(e.name);
       if (/^META-INF\/.*\.(sf|dsa|rsa|ec)$/i.test(e.name)) signed++;
-      if (S.edits[e.name] != null) { data = S.edits[e.name]; patched++; }
-      else {
+      if (S.edits[e.name] != null) {
+        if (isCls) clsEdits++;
+        else { data = S.edits[e.name]; patched++; }
+      }
+      if (data == null) {
         try { data = bytesOf(e); } catch (err) { status("не удалось прочитать " + e.name, "bad"); return null; }
       }
       files.push({ name: e.name, data: data });
@@ -1832,11 +1854,17 @@
     prog(1);
     download(base + "-ruin.jar", out, "application/java-archive");
     status("jar собран: " + pl(files.length, "файл", "файла", "файлов") + " · " + kb(out.length) +
-      (patched ? " · патч " + patched : "") + (signed && patched ? " · подпись сломана" : ""),
-      signed && patched ? "warn" : "");
-    if (signed && patched) toast("В архиве " + pl(signed, "подписанный файл", "подписанных файла", "подписанных файлов") +
-      " META-INF — после правки подпись не проверится.", "warn");
-    return { entries: files.length, patched: patched, signed: signed, bytes: out.length };
+      (patched ? " · патч " + patched : "") + (clsEdits ? " · правок классов не собрано " + clsEdits : "") +
+      (signed && patched ? " · подпись сломана" : ""),
+      (clsEdits || (signed && patched)) ? "warn" : "");
+    if (clsEdits) {
+      toast("Классы в jar пошли оригинальными: правка " + pl(clsEdits, "класса", "классов", "классов") +
+        " — это исходник, а не байткод. Соберите его javac: «Экспорт zip» и ваша сборка.", "warn");
+    } else if (signed && patched) {
+      toast("В архиве " + pl(signed, "подписанный файл", "подписанных файла", "подписанных файлов") +
+        " META-INF — после правки подпись не проверится.", "warn");
+    }
+    return { entries: files.length, patched: patched, signed: signed, bytes: out.length, classEdits: clsEdits };
   }
 
   /* ====================================================== оболочка «Проект» ====
@@ -1965,10 +1993,12 @@
 
   // Копирование без запросов и без сети: сначала синхронный execCommand (работает и в
   // WebView2), если он молчит — navigator.clipboard, его итог пишем в window.__GRADCLIP,
-  // чтобы selftest проверил факт, а не надежду.
-  function gradCopy() {
+  // чтобы selftest проверил факт, а не надежду. what="mini" — копия для MiniMessage-строки.
+  function gradCopy(what) {
+    var key = what === "mini" ? "mini" : "out";
     var r = gradResult(gradState());
-    if (!r.ok || !r.out) {
+    var text = r[key] || "";
+    if (!r.ok || !text) {
       status(r.error || "сначала введите текст", "bad");
       toast(r.error || "текст пустой", "warn");
       return { copied: false, proof: "none", error: r.error || "текст пустой", out: r.out || "", units: r.units || 0 };
@@ -1977,17 +2007,17 @@
     // В exe сначала просим нативную часть: WebView2 отдаёт браузерный буфер только окну
     // в фокусе, а кнопка должна работать всегда. В просто HTML-файле этого моста нет.
     if (window.RUIN && window.RUIN.clip) {
-      try { done = window.RUIN.clip(r.out) !== false; proof = "host"; } catch (e) { }
+      try { done = window.RUIN.clip(text) !== false; proof = "host"; } catch (e) { }
     }
     if (!done) {
       try {
         var ta = el("textarea");
-        ta.value = r.out;
+        ta.value = text;
         ta.setAttribute("readonly", "");
         ta.style.cssText = "position:fixed;top:-1000px;left:0;opacity:0";
         document.body.appendChild(ta);
         ta.focus(); ta.select();
-        try { ta.setSelectionRange(0, r.out.length); } catch (e) { }
+        try { ta.setSelectionRange(0, text.length); } catch (e) { }
         done = !!document.execCommand("copy");
         document.body.removeChild(ta);
         if (done) proof = "execCommand";
@@ -1995,24 +2025,30 @@
     }
     if (!done && navigator.clipboard && navigator.clipboard.writeText) {
       try {
-        navigator.clipboard.writeText(r.out).then(function () { window.__GRADCLIP = { ok: true, n: r.out.length, at: Date.now() }; },
+        navigator.clipboard.writeText(text).then(function () { window.__GRADCLIP = { ok: true, n: text.length, at: Date.now() }; },
           function (err) { window.__GRADCLIP = { ok: false, err: String(err && err.name || err), at: Date.now() }; });
         done = true; proof = "clipboard";
       } catch (e) { }
     }
-    var btn = document.querySelector(".grad .gcopy");
+    var btn = document.querySelector(".grad ." + (key === "mini" ? "gminicopy" : "gcopy"));
     if (btn && done) {
+      var label = btn.getAttribute("data-label") || btn.textContent;
+      btn.setAttribute("data-label", label);
       btn.classList.add("ok");
       btn.textContent = "Скопировано";
-      setTimeout(function () { btn.classList.remove("ok"); btn.textContent = "Копировать"; }, 1300);
+      setTimeout(function () { btn.classList.remove("ok"); btn.textContent = label; }, 1300);
     }
-    if (done) { status("скопировано: " + pl(r.units, "знак", "знака", "знаков") + " · " + pl(r.out.length, "символ", "символа", "символов")); toast("готово — вставляйте в config или в чат"); }
+    if (done) {
+      status("скопировано: " + (key === "mini" ? "MiniMessage" : pl(r.units, "знак", "знака", "знаков")) +
+        " · " + pl(text.length, "символ", "символа", "символов"));
+      toast("готово — вставляйте в config или в чат");
+    }
     else {
-      var out = document.querySelector(".grad .gout");
-      if (out) { try { out.focus(); out.select(); } catch (e) { } }
+      var fld = document.querySelector(".grad ." + (key === "mini" ? "gmini" : "gout"));
+      if (fld) { try { fld.focus(); fld.select(); } catch (e) { } }
       status("буфер обмена недоступен — текст выделен, Ctrl+C", "warn");
     }
-    return { copied: done, proof: proof, out: r.out, units: r.units, codes: r.codes, chars: r.chars };
+    return { copied: done, proof: proof, out: r.out, mini: r.mini, units: r.units, codes: r.codes, chars: r.chars };
   }
 
   function gradView(pane) {
@@ -2139,6 +2175,20 @@
     fmt.appendChild(alt);
     box.appendChild(fmt);
 
+    // MiniMessage: тот же градиент без кодов на знак — один тег со списком опорных цветов.
+    // Просят владельцы Paper-серверов; синтаксис тега — в комментарии src/gradient.js.
+    var mmRow = el("div", "gfmt gmm-row");
+    mmRow.appendChild(el("span", "gcap", "MiniMessage (Paper, Adventure):"));
+    var mm = el("input"); mm.type = "text"; mm.className = "gmini mono"; mm.readOnly = true;
+    mm.title = "<gradient:#rrggbb:#rrggbb>текст</gradient> — коды на знак не нужны, цвет считает сам движок";
+    mm.onclick = function () { try { mm.focus(); mm.select(); } catch (e) { } };
+    mmRow.appendChild(mm);
+    var mmc = el("button", "btn glass gminicopy", "Копировать");
+    mmc.title = "строку MiniMessage в буфер обмена";
+    mmc.onclick = function () { gradCopy("mini"); };
+    mmRow.appendChild(mmc);
+    box.appendChild(mmRow);
+
     var bad = el("div", "gbad");
     box.appendChild(bad);
 
@@ -2176,6 +2226,8 @@
         if (!r.parts.length) prev.appendChild(el("span", "gempty", "текст пустой"));
         out.value = r.out;
         alt.value = r.ok ? r.alt : "";
+        mm.value = r.ok ? (r.mini || "") : "";
+        mmc.disabled = !r.mini;
         meta.textContent = pl(r.units, "знак", "знака", "знаков") + " · " +
           pl(r.out.length, "символ", "символа", "символов") + " вывода" +
           (r.count > 2 ? " · " + pl(r.count, "цвет", "цвета", "цветов") : "") +
@@ -3167,6 +3219,94 @@
     });
   }
 
+  /* ------------------------------------------------------- замер вёрстки
+   * Строки, где кнопки стоят в ряд. На Windows они помещаются, но движок на Linux
+   * (WebKitGTK) рисует тем же CSS при другом шрифте и, возможно, без flex-gap:
+   * кнопки начинают наползать друг на друга и вылезать за карточку дока. Глазами
+   * это увидит только тот, у кого Linux, поэтому самопроверка считает пиксели:
+   * на сколько child вылез за правый край родителя и какие соседи пересеклись.
+   */
+  var LAYOUT_ROWS = [".dock", ".dock-left", ".dock-center", ".dock-right", ".stage-head",
+    ".side-head", ".side-tools", ".side-foot", ".chips", ".tabs", "footer", ".grad .gbar", ".grad .gcolor"];
+
+  function layoutName(k) {
+    if (k.id) return "#" + k.id;
+    var c = typeof k.className === "string" ? k.className.trim().split(/\s+/)[0] : "";
+    return (c ? "." + c : k.tagName.toLowerCase());
+  }
+
+  /** Один ряд: где стоит и что с ним у каждого видимого ребёнка. */
+  function layoutRow(sel) {
+    var box = document.querySelector(sel);
+    if (!box || !box.getClientRects().length) return null;
+    var cs = getComputedStyle(box), br = box.getBoundingClientRect();
+    var left = br.left + (parseFloat(cs.paddingLeft) || 0);
+    var right = br.right - (parseFloat(cs.paddingRight) || 0);
+    var o = { sel: sel, w: Math.round(br.width), h: Math.round(br.height), gap: cs.columnGap || "", clip: cs.overflowX, kids: [] };
+    var prev = null;
+    for (var i = 0; i < box.children.length; i++) {
+      var k = box.children[i], kc = getComputedStyle(k);
+      if (kc.display === "none" || kc.visibility === "hidden") continue;
+      var kr = k.getBoundingClientRect();
+      if (!kr.width && !kr.height) continue;
+      var e = { n: layoutName(k), x: Math.round(kr.left - br.left), w: Math.round(kr.width) };
+      var past = Math.max(0, kr.right - right) + Math.max(0, left - kr.left);
+      if (past > 1) e.past = Math.round(past);
+      if (prev) {
+        var over = prev.right - kr.left;
+        if (over > 1) e.clash = Math.round(over);
+        else if (over > -1 && parseFloat(o.gap) > 0) e.touch = 1;
+      }
+      prev = kr;
+      o.kids.push(e);
+    }
+    return o;
+  }
+
+  /** Понимает ли движок flex-gap: два блока по 10px с gap:10px должны разойтись на 20px. */
+  function gapProbe() {
+    var host = document.createElement("div");
+    host.style.cssText = "position:absolute;left:-9999px;top:0;display:flex;gap:10px;";
+    var a = document.createElement("i"), b = document.createElement("i");
+    a.style.cssText = b.style.cssText = "display:block;width:10px;height:4px";
+    host.appendChild(a); host.appendChild(b);
+    document.body.appendChild(host);
+    var got = Math.round(b.getBoundingClientRect().left - a.getBoundingClientRect().right);
+    var cs = getComputedStyle(host).columnGap;
+    host.remove();
+    return { px: got, css: cs, ok: got >= 9 };
+  }
+
+  /** Насколько шрифт интерфейса шире эталона: одна и та же фраза, та же переменная --ui. */
+  function fontProbe() {
+    var s = document.createElement("span");
+    s.textContent = "Декомпилятор Split + Байткод";
+    s.style.cssText = "position:absolute;left:-9999px;top:0;white-space:nowrap;font:var(--uifs) var(--ui)";
+    document.body.appendChild(s);
+    var w = Math.round(s.getBoundingClientRect().width);
+    s.remove();
+    return w;
+  }
+
+  function layoutReport() {
+    var rows = [], spill = [], clash = [], touch = [];
+    for (var i = 0; i < LAYOUT_ROWS.length; i++) {
+      var o = layoutRow(LAYOUT_ROWS[i]);
+      if (!o) continue;
+      rows.push({ sel: o.sel, w: o.w, h: o.h, gap: o.gap, kids: o.kids.length });
+      for (var j = 0; j < o.kids.length; j++) {
+        var k = o.kids[j];
+        if (k.past) spill.push(o.sel + " › " + k.n + " на " + k.past + "px за краем ряда");
+        if (k.clash) clash.push(o.sel + " › " + k.n + " наезжает на соседа на " + k.clash + "px");
+        if (k.touch) touch.push(o.sel + " › " + k.n);
+      }
+    }
+    return {
+      vw: window.innerWidth, vh: window.innerHeight, dpr: window.devicePixelRatio || 1,
+      gap: gapProbe(), fontPx: fontProbe(), rows: rows, spill: spill, clash: clash, touch: touch,
+    };
+  }
+
   /* ------------------------------------------------------- мост с .exe-оболочкой */
 
   // Оболочка Ruin-DE.exe (WebView2) инжектит window.RUIN до старта страницы.
@@ -3228,16 +3368,19 @@
     // сошёлся со счётом (domSync): selftest смотрит именно на них.
     gradient: function (patch) {
       if (patch === "copy") return gradCopy();
+      if (patch === "copy:mini") return gradCopy("mini");
       var st = gradPut(patch && typeof patch === "object" ? patch : null);
       var r = gradResult(st);
       if (gradUI) gradUI.sync(true);
       var gout = document.querySelector(".grad .gout");
+      var gmini = document.querySelector(".grad .gmini");
       return {
         ok: r.ok, a: st.a, b: st.b, stops: st.stops.slice(), count: st.stops.length,
         lower: st.lower, text: st.text,
-        out: r.out, alt: r.alt, units: r.units, chars: r.chars, codes: r.codes,
+        out: r.out, alt: r.alt, mini: r.mini, units: r.units, chars: r.chars, codes: r.codes,
         first: r.first, last: r.last, error: r.error || "",
         screen: !!gout, domSync: !!gout && gout.value === r.out,
+        miniScreen: !!gmini, miniSync: !!gmini && gmini.value === r.mini,
       };
     },
     // --- страница декомпиляции: док, режимы, pills файлов, split, ящик, статус-бар
@@ -3295,6 +3438,8 @@
       if (what === "code") zoomCode(step || 1); else zoomUi(step || 1);
       return { fs: CFG.fs, uifs: CFG.uifs, code: CFG.fs + "px", ui: uiPercent() + "%" };
     },
+    // Замер вёрстки: без аргумента — отчёт по всем рядам, с селектором — один ряд.
+    layout: function (sel) { return sel ? layoutRow(String(sel)) : layoutReport(); },
     exportOne: function () { exportOne(); return S.sel ? javaName(S.sel.name).split("/").pop() : null; },
     exportAll: function () { exportAll(); return S.arc ? S.name.replace(/\.(jar|war|zip|ear)$/i, "") + "-sources.zip" : null; },
     jarBuild: function () { return buildJar(); },

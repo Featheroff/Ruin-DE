@@ -14,6 +14,10 @@
  * Форма {a,b} читается по-прежнему, это те же stops[0] и stops[last]: экран, selftest и
  * сохранённые настройки старых версий не должны был сломаться из-за новой кнопки.
  *
+ * С rev9 у результата три вида: `&#RRGGBB` на знак (Vanilla/Adventure), `&x&…` (BungeeCord)
+ * и MiniMessage `<gradient:#rrggbb:#rrggbb>текст</gradient>` — его просят плагины на Paper,
+ * где коды на знак не нужны вовсе.
+ *
  * Почему это отдельный UMD-файл, а не строки внутри src/app.js: длину вывода, равенство
  * концов выбранным цветам и то, что пробелы и эмодзи не теряются, обязан проверять тест
  * (test/gradient.test.cjs). Глазами в окне этого не видно — строка всё равно «красивая».
@@ -124,6 +128,25 @@
     return "&x&" + h.split("").join("&");
   }
 
+  // MiniMessage (Paper/Adventure) — третий формат, его просят в чате студии. Здесь кодов на
+  // знак нет вообще: один тег со списком опорных цветов, а интерполирует сам движок.
+  // Синтаксис сверен со справочником формата: `<gradient:[color1]:[color...]:[phase]>`,
+  // аргументы — «a list of 1 to n colors, either hex or named colors» и фаза от -1 до 1.
+  // Источник: Adventure MiniMessage «Format» (зеркало в репозитории PaperMC/docs, файл
+  // src/content/docs/adventure/minimessage/format.mdx, проверено 28.11.2026) — там же
+  // пример `<gradient:#5e4fa2:#f79459>` и правило «tag open characters (<) can be escaped
+  // with a leading backslash». Отсюда miniEsc: угловую скобку в тексте показываем как `\<`.
+  function miniEsc(text) {
+    return String(text == null ? "" : text).replace(/</g, "\\<");
+  }
+
+  function mini(list, text) {
+    var cs = [];
+    (list || []).forEach(function (c) { var h = hex(c); if (h) cs.push(h.toLowerCase()); });
+    if (!cs.length) return "";
+    return "<gradient:" + cs.join(":") + ">" + miniEsc(text) + "</gradient>";
+  }
+
   // Вход: {text, a, b, stops, lower}. Выход: {ok, out, parts, colors, stops, count, units, codes,
   // chars, first, last, error}. parts — [{ch, code, color}] для живого превью, out — то, что
   // уходит в буфер. a/b всегда первый и последний опорный: их читает selftest и старые вызовы.
@@ -146,6 +169,7 @@
       chars: list.join("").length,
       codes: miss.length ? 0 : parts.length,
       out: miss.length ? "" : parts.map(function (p) { return p.code + p.ch; }).join(""),
+      mini: (miss.length || !list.length) ? "" : mini(cols, opt.text == null ? DEFAULTS.text : opt.text),
       first: colors.length ? colors[0] : null,
       last: colors.length ? colors[colors.length - 1] : null,
     };
@@ -169,8 +193,8 @@
   return {
     hex: hex, rgb: rgb, toHex: toHex, steps: steps, ramp: ramp, units: units,
     stopList: stopList, stopName: stopName, nextStop: nextStop,
-    code: code, bungee: bungee, build: build, clampHex: clampHex,
+    code: code, bungee: bungee, mini: mini, miniEsc: miniEsc, build: build, clampHex: clampHex,
     DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
-    version: "0.1.1-rev8",
+    version: "0.1.1-rev9",
   };
 });

@@ -1630,7 +1630,14 @@ namespace RuinDE
             public object gradLeft { get; set; }
             public object gradAdd { get; set; }
             public object gradDel { get; set; }
+            public object gradMini { get; set; }
+            public object gradMiniCopy { get; set; }
+            public object gradMiniClip { get; set; }
+            public object gradMiniClipHost { get; set; }
             public object homeBtn { get; set; }
+            public object layoutRows { get; set; }
+            public object layoutGrad { get; set; }
+            public object classJar { get; set; }
             public object cursor { get; set; }
             public object settings { get; set; }
             public object edit { get; set; }
@@ -1717,7 +1724,7 @@ namespace RuinDE
             catch { return "?"; }
         }
 
-        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов (rev7, rev8).</summary>
+        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов, формат MiniMessage (rev7, rev8, rev9).</summary>
         public static async Task Ui(CoreWebView2 core, Report report, string outDir, bool projBuild = false)
         {
             var bad = new List<string>();
@@ -1803,6 +1810,12 @@ namespace RuinDE
             await Task.Delay(1400);
             report.jarMarker = JarMarker(outDir, patchedResource);
             if (patchedResource && !Truthy(report.jarMarker, "hasMarker")) bad.Add("патч не попал в собранный jar");
+            // rev9: правка класса в редакторе — это текст исходника. В .class её писать
+            // нельзя, иначе собранный jar перестаёт читаться декомпиляторами.
+            report.classJar = ClassIntegrity(outDir);
+            if (Num(report.jarBuild, "classEdits") < 1)
+                bad.Add("сборка не посчитала правку класса как неотобранную: " + Snip(report.jarBuild));
+            if (!Truthy(report.classJar, "ok")) bad.Add("в собранном jar битые .class: " + Snip(report.classJar));
 
             int chars = await Task.Run(() => (UserState.Load() ?? "").Length);
             report.stateFile = new { chars, dir = UserState.Dir };
@@ -1991,6 +2004,16 @@ namespace RuinDE
             if (!(Num(report.ideDock, "total") > 0 && Num(report.ideDock, "fit") == Num(report.ideDock, "total")))
                 bad.Add("кнопки дока не помещаются в окно: " + Snip(report.ideDock));
 
+            // Вёрстка рядами — числа, а не «нравится/не нравится». На Linux тот же CSS
+            // рисуется другим движком и другим шрифтом (DejaVu вместо Segoe UI), и оттуда
+            // пришли жалобы «наезд кнопок, даже на весь экран». Здесь базовая линия Windows:
+            // если наезд появится в общем коде, он виден до релиза, а не после.
+            report.layoutRows = await Eval(core, "RuinApp.layout()");
+            if (!Truthy(Prop(report.layoutRows, "gap"), "ok"))
+                bad.Add("движок не понимает flex-gap: " + Snip(Prop(report.layoutRows, "gap")));
+            foreach (var c in Arr(report.layoutRows, "clash")) bad.Add("вёрстка: " + c);
+            foreach (var s in Arr(report.layoutRows, "spill")) bad.Add("вёрстка: " + s);
+
             // Split: байткод правой колонкой рядом с исходником.
             report.ideSplit = await Eval(core, "(function(){RuinApp.mode('dis');return RuinApp.ui();})()");
             if (!(Truthy(report.ideSplit, "split") && Str(report.ideSplit, "mode") == "dis" &&
@@ -2048,6 +2071,26 @@ namespace RuinDE
             if ((Str(report.gradDom, "out") ?? "") != (Str(report.grad, "out") ?? ""))
                 bad.Add("поле вывода не совпало со счётом: " + Snip(report.gradDom));
 
+            // rev9: MiniMessage — третий формат, его просят в чате студии (Paper/Adventure), где
+            // коды на знак не нужны вовсе. Сверяем тег целиком: цвета по порядку, hex строчными,
+            // текст внутри и закрывающий тег. Плюс поле с кнопкой в DOM — экран не должен расходиться
+            // с движком, иначе человек скопирует пустую строку.
+            report.gradMini = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
+              var r=RuinApp.gradient(null),f=g.querySelector('.gmini'),b=g.querySelector('.gminicopy');
+              return {mini:r.mini,dom:f?f.value:'',field:!!f,btn:!!b,sync:!!f&&f.value===r.mini,live:!f||!f.disabled};})()");
+            if (Str(report.gradMini, "mini") != "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>")
+                bad.Add("MiniMessage-тег не тот: " + Snip(report.gradMini));
+            if (!Truthy(report.gradMini, "field")) bad.Add("поля MiniMessage на вкладке нет: " + Snip(report.gradMini));
+            if (!Truthy(report.gradMini, "btn")) bad.Add("кнопки копирования MiniMessage на вкладке нет: " + Snip(report.gradMini));
+            if (!Truthy(report.gradMini, "sync")) bad.Add("поле MiniMessage разошлось с движком: " + Snip(report.gradMini));
+            if (!Truthy(report.gradMini, "live")) bad.Add("поле MiniMessage заблокировано при готовом теге: " + Snip(report.gradMini));
+
+            // Тот же замер рядами, но внутри вкладки: в rev9 к градиенту добавились строки формата,
+            // и именно они могли сдвинуть кнопки. Для Linux это прямой ответ на «наезд кнопок».
+            report.layoutGrad = await Eval(core, "RuinApp.layout()");
+            foreach (var c in Arr(report.layoutGrad, "clash")) bad.Add("вёрстка «Градиента»: " + c);
+            foreach (var s in Arr(report.layoutGrad, "spill")) bad.Add("вёрстка «Градиента»: " + s);
+
             // Копирование засчитываем только с доказательством: след нативной записи в буфер,
             // true от синхронного execCommand или разрешённый промис clipboard-API.
             report.gradCopy = await Eval(core, "RuinApp.gradient('copy')");
@@ -2063,11 +2106,29 @@ namespace RuinDE
             };
             if (!clipProof) bad.Add("копирование не подтверждено: " + Snip(report.gradCopy) + " / " + Snip(report.gradClipHost) + " / " + Snip(report.gradClip));
 
+            // Вторая кнопка обязана класть в буфер тег, а не строку кодов: «нажал Мини — получил
+            // &#..» это тот же класс бага, что и «скопировано» без копирования. Доказательство —
+            // то же: след нативной записи, true от execCommand или выполненный промис clipboard.
+            report.gradMiniCopy = await Eval(core, "RuinApp.gradient('copy:mini')");
+            await Task.Delay(300);
+            string miniWant = Str(report.gradMini, "mini") ?? "";
+            report.gradMiniClip = await Eval(core, "window.__GRADCLIP||{none:1}");
+            report.gradMiniClipHost = new { err = Clip.Err, chars = Clip.Text.Length, want = miniWant.Length };
+            bool miniProof = Str(report.gradMiniCopy, "proof") switch
+            {
+                "host" => Clip.Err.Length == 0 && Clip.Text == miniWant && Clip.Text.Length > 0,
+                "execCommand" => Truthy(report.gradMiniCopy, "copied"),
+                "clipboard" => Truthy(report.gradMiniClip, "ok") && Num(report.gradMiniClip, "n") == miniWant.Length,
+                _ => false,
+            };
+            if (!miniProof) bad.Add("копирование MiniMessage не подтверждено: " + Snip(report.gradMiniCopy) + " / " + Snip(report.gradMiniClipHost) + " / " + Snip(report.gradMiniClip));
+
             // Битый цвет обязан быть виден, а не молча подменён чёрным.
             report.gradBad = await Eval(core, "RuinApp.gradient({a:'не цвет'})");
             if (Truthy(report.gradBad, "ok") || string.IsNullOrEmpty(Str(report.gradBad, "error")))
                 bad.Add("битый цвет не назван ошибкой: " + Snip(report.gradBad));
-            if (!string.IsNullOrEmpty(Str(report.gradBad, "out")) || !string.IsNullOrEmpty(Str(report.gradBad, "alt")))
+            if (!string.IsNullOrEmpty(Str(report.gradBad, "out")) || !string.IsNullOrEmpty(Str(report.gradBad, "alt")) ||
+                !string.IsNullOrEmpty(Str(report.gradBad, "mini")))
                 bad.Add("при битом цвете поля вывода не пусты: " + Snip(report.gradBad));
 
             // rev8: несколько опорных цветов. Проверяем настоящей кнопкой, а не только счётчиком:
@@ -2078,6 +2139,7 @@ namespace RuinDE
               var b=g.querySelector('.gadd');if(!b)return {noadd:1};b.click();b.click();var r=RuinApp.gradient(null);
               return {n:r.count,fields:g.querySelectorAll('.hexin').length,picks:g.querySelectorAll('input[type=color]').length,
                       dels:g.querySelectorAll('.gdel:not([hidden])').length,ok:r.ok,chars:r.out.length,alt:r.alt.length,
+                      mini:r.mini,mm:(String(r.mini).match(/#[0-9a-f]{6}/g)||[]).join(','),st:(r.stops||[]).join(','),
                       first:r.first,last:r.last};})()");
             if (Num(report.gradAdd, "n") != 4) bad.Add("кнопка «Добавить Цвета» не добавила цвета: " + Snip(report.gradAdd));
             if (Num(report.gradAdd, "fields") != 4 || Num(report.gradAdd, "picks") != 4)
@@ -2088,14 +2150,23 @@ namespace RuinDE
             if (Num(report.gradAdd, "alt") != 11 * 14) bad.Add("второй формат при нескольких цветах не 14 на знак: " + Snip(report.gradAdd));
             if (Str(report.gradAdd, "first") != "#54daf4" || Str(report.gradAdd, "last") != "#f4a83d")
                 bad.Add("концы многоцветного градиента не равны первому и последнему опорному: " + Snip(report.gradAdd));
+            // Тег MiniMessage интерполирует сам, поэтому в нём обязаны лежать ВСЕ опорные цвета
+            // по порядку: потерянный третий дал бы на сервере другой градиент, чем на экране.
+            if (Str(report.gradAdd, "mm") != Str(report.gradAdd, "st"))
+                bad.Add("в MiniMessage-теге не тот список цветов: " + Snip(report.gradAdd));
+            if (Str(report.gradAdd, "mm") != "#54daf4,#545eb6,#f45d9e,#f4a83d")
+                bad.Add("кнопка «Добавить Цвета» не попала в MiniMessage-тег: " + Snip(report.gradAdd));
 
             // Крестик в строке — обратная операция: цвет и поле должны исчезнуть.
             report.gradDel = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
               var d=g.querySelector('.gdel:not([hidden])');if(!d)return {nodes:1};d.click();var r=RuinApp.gradient(null);
-              return {n:r.count,fields:g.querySelectorAll('.hexin').length,ok:r.ok};})()");
+              return {n:r.count,fields:g.querySelectorAll('.hexin').length,ok:r.ok,
+                      mm:(String(r.mini).match(/#[0-9a-f]{6}/g)||[]).length,st:(r.stops||[]).length};})()");
             if (Num(report.gradDel, "n") != 3 || Num(report.gradDel, "fields") != 3)
                 bad.Add("крестик не убрал цвет: " + Snip(report.gradDel));
             if (!Truthy(report.gradDel, "ok")) bad.Add("после удаления цвета вывод забракован: " + Snip(report.gradDel));
+            if (Num(report.gradDel, "mm") != Num(report.gradDel, "st") || Num(report.gradDel, "mm") != 3)
+                bad.Add("крестик не убрал цвет из MiniMessage-тега: " + Snip(report.gradDel));
 
             // Кнопка «Домой» из вкладки: в rev7 она только ставила флаг, а show() рисовал ту же
             // вкладку. Проверяем настоящим кликом и что на экране действительно главная.
@@ -2176,6 +2247,70 @@ namespace RuinDE
                 null => false,
                 _ => true,
             };
+        }
+
+        /// <summary>Список строк из отчёта страницы: пустой — значит проблемы нет.</summary>
+        private static List<string> Arr(object o, string key)
+        {
+            var res = new List<string>();
+            if (o is JsonElement je && je.ValueKind == JsonValueKind.Object &&
+                je.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var it in v.EnumerateArray())
+                    res.Add(it.ValueKind == JsonValueKind.String ? it.GetString() : it.GetRawText());
+            }
+            return res;
+        }
+
+        /// <summary>Вложенный объект отчёта страницы — чтобы читать gap:{px:0}.</summary>
+        private static JsonElement Prop(object o, string key)
+        {
+            if (o is JsonElement je && je.ValueKind == JsonValueKind.Object && je.TryGetProperty(key, out var v)) return v;
+            return default;
+        }
+
+        /// <summary>
+        /// Целостность .class в собранном jar. Правка восстановленного исходника обязана
+        /// остаться в «Экспорт zip», а в архив должен лечь оригинальный байткод: если в
+        /// записи .class лежат текст «package …», класс не откроет ни один декомпилятор —
+        /// ровно на это жаловались до rev9.
+        /// </summary>
+        private static object ClassIntegrity(string dir)
+        {
+            try
+            {
+                var file = Directory.GetFiles(dir, "*-ruin.jar").OrderByDescending(File.GetLastWriteTime).FirstOrDefault();
+                if (file == null) return new { file = (string)null, classes = 0, broken = 0, ok = false };
+                int n = 0, bad = 0;
+                string first = "";
+                using (var zip = System.IO.Compression.ZipFile.OpenRead(file))
+                {
+                    foreach (var e in zip.Entries)
+                    {
+                        if (!e.FullName.EndsWith(".class", StringComparison.OrdinalIgnoreCase)) continue;
+                        n++;
+                        byte[] head = new byte[4];
+                        int got = 0;
+                        using (var s = e.Open())
+                        {
+                            while (got < 4)
+                            {
+                                int r = s.Read(head, got, 4 - got);
+                                if (r <= 0) break;
+                                got += r;
+                            }
+                        }
+                        bool cafe = got == 4 && head[0] == 0xCA && head[1] == 0xFE && head[2] == 0xBA && head[3] == 0xBE;
+                        if (!cafe)
+                        {
+                            bad++;
+                            if (first == "") first = e.FullName + " = " + BitConverter.ToString(head);
+                        }
+                    }
+                }
+                return new { file = Path.GetFileName(file), classes = n, broken = bad, ok = n > 0 && bad == 0, firstBad = first };
+            }
+            catch (Exception ex) { return new { error = ex.Message, classes = 0, broken = 0, ok = false }; }
         }
 
         /// <summary>
