@@ -95,6 +95,34 @@ jobs:
           '
           tail -n 40 "$HOME/.local/share/RuinDE/log.txt" 2>/dev/null || true
 
+      - name: канал обновлений выбирает linux-архив
+        run: |
+          # Подставляем фейковый релиз, где лежат оба файла — и смотрим, какой из них
+          # возьмёт Linux-сборка. Если бы она выбрала Ruin-DE.exe, она бы отказалась
+          # скачивать и сказала бы «в релизе нет файла для Linux».
+          cat > "$RUNNER_TEMP/fake-release.cjs" <<'JS'
+          const http = require("http");
+          const body = JSON.stringify({
+            tag_name: "v9.9.9",
+            name: "фейковый релиз",
+            html_url: "http://127.0.0.1:8099/releases",
+            published_at: "2026-01-01T00:00:00Z",
+            body: "проверка выбора ассета",
+            assets: [
+              { name: "Ruin-DE.exe", browser_download_url: "http://127.0.0.1:8099/Ruin-DE.exe", size: 456 },
+              { name: "Ruin-DE-linux-x64.tar.gz", browser_download_url: "http://127.0.0.1:8099/linux.tar.gz", size: 123 }
+            ]
+          });
+          http.createServer((q, s) => { s.writeHead(200, { "content-type": "application/json" }); s.end(body); }).listen(8099);
+          JS
+          node "$RUNNER_TEMP/fake-release.cjs" & api=$!
+          sleep 1
+          ./dist-linux/Ruin-DE --update-check --api "http://127.0.0.1:8099/repos/Featheroff/Ruin-DE" \
+            | tee "$RUNNER_TEMP/update-check.json"
+          kill $api 2>/dev/null || true
+          grep -E '"asset":[[:space:]]*"Ruin-DE-linux-x64.tar.gz"' "$RUNNER_TEMP/update-check.json" \
+            || { echo "выбран не linux-ассет — см. вывод выше"; exit 1; }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
