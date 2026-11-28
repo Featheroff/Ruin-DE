@@ -45,7 +45,7 @@ namespace RuinDE
         public string published = "";
         public string asset = "";
         public string url = "";
-        public string kind = "";          // exe | zip
+        public string kind = "";          // exe | zip | tar
         public string sha = "";           // "sha256:<hex>" от GitHub, если отдали
         public long size;
     }
@@ -219,12 +219,21 @@ namespace RuinDE
                 // Сначала наш exe, потом любой exe, потом архив с окном (portable-сборка
                 // кладёт папку), и только затем любой архив — чтобы из чужого релиза
                 // не вытащить macOS-сборку.
-                foreach (var want in new[] { @"^ruin-de.*\.exe$", @"\.exe$", @"win.*\.zip$", @"\.zip$" })
+                var want = new[] { @"^ruin-de.*\.exe$", @"\.exe$", @"win.*\.zip$", @"\.zip$" };
+                if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(
+                        System.Runtime.InteropServices.OSPlatform.Windows))
+                {
+                    // Linux-сборке чужой exe ни запустить нечем, ни подменить себя им: ей нужен
+                    // архив, в имени которого есть «linux». Без этой ветки релиз, где лежат оба
+                    // файла, выглядел бы для неё как «обновления для Linux нет».
+                    want = new[] { @"^ruin-de.*linux.*\.(tar\.gz|tgz|zip)$", @"linux.*\.(tar\.gz|tgz|zip)$" };
+                }
+                foreach (var w in want)
                 {
                     foreach (var e in list)
                     {
                         string n = Str(e, "name");
-                        if (System.Text.RegularExpressions.Regex.IsMatch(n, want,
+                        if (System.Text.RegularExpressions.Regex.IsMatch(n, w,
                             System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                         { pick = e; found = true; break; }
                     }
@@ -237,7 +246,9 @@ namespace RuinDE
                     rel.url = Str(pick, "browser_download_url");
                     rel.sha = Str(pick, "digest");
                     try { rel.size = pick.GetProperty("size").GetInt64(); } catch { rel.size = 0; }
-                    rel.kind = rel.asset.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip" : "exe";
+                    rel.kind = rel.asset.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? "zip"
+                        : rel.asset.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+                          rel.asset.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ? "tar" : "exe";
                 }
             }
             return rel;
