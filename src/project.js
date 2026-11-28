@@ -985,6 +985,6 @@
     permPrefix: permPrefix, initials: initials, hyphen: hyphen, tokens: tokens,
     parseBuild: parseBuild, classify: classify, normPath: normPath, fileName: fileName, matchKey: matchKey,
     auditToolchain: auditToolchain, majorVersion: majorVersion, majorFromDotted: majorFromDotted,
-    version: "0.1.1-rev7",
+    version: "0.1.1-rev8",
   };
 });

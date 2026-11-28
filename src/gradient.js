@@ -1,5 +1,5 @@
 /*
- * Ruin DE — градиент для Minecraft: два #RRGGBB и текст → строка кодов.
+ * Ruin DE — градиент для Minecraft: цвета и текст → строка кодов.
  *
  * Формат взял с rgb.birdflop.com (страница открыта и сверена 27.11.2026): перед КАЖДЫМ
  * знаком ставится `&#` + шесть hex-цифр, без точки с запятой и без '&r'. Их дефолт —
@@ -8,6 +8,11 @@
  *   &#54DAF4B&#54C8EBi&#54B7E2r&#54A5D9d&#5493D1f&#5481C8l&#5470BFo&#545EB6p
  * Тот же формат читает Vanilla 1.16+ и Adventure; где `&#` не поддерживается, есть
  * второй вид — &x&r&r&g&g&b&b (bungee), он считается из тех же цветов.
+ *
+ * С rev8 опорных цветов может быть больше двух: {stops:["#..","#..","#.."]} — кусочно-линейная
+ * интерполяция по отрезкам, и знак, попадающий точно на опорный цвет, остаётся этим цветом.
+ * Форма {a,b} читается по-прежнему, это те же stops[0] и stops[last]: экран, selftest и
+ * сохранённые настройки старых версий не должны был сломаться из-за новой кнопки.
  *
  * Почему это отдельный UMD-файл, а не строки внутри src/app.js: длину вывода, равенство
  * концов выбранным цветам и то, что пробелы и эмодзи не теряются, обязан проверять тест
@@ -54,15 +59,55 @@
   // n цветов между a и b включительно. Один знак — цвет a: градиент из одной точки не может
   // «усредняться», иначе первая буква всегда была бы серединой.
   function steps(a, b, n) {
+    return ramp([a, b], n);
+  }
+
+  // Список опорных цветов как его ввёл человек: {a,b} — старая форма вкладки, {stops:[...]} —
+  // когда цветов больше двух. Нормализацией и названиями битых занимается build(), иначе ошибка
+  // «не цвет: цвет 3» потерялась бы по дороге.
+  function stopList(o) {
+    if (o && Array.isArray(o.stops) && o.stops.length) return o.stops.slice();
+    return [o && o.a != null ? o.a : DEFAULTS.a, o && o.b != null ? o.b : DEFAULTS.b];
+  }
+
+  // Кусочно-линейная интерполяция по списку опорных цветов. Два опорных дают ровно то же, что
+  // steps(): t=i/(n-1), отрезок один. При трёх и больше знак, попадающий точно на опорный цвет,
+  // обязан быть этим цветом, иначе «цвет 2» на экране ничего не значил бы.
+  function ramp(list, n) {
     n = Math.max(0, Math.floor(Number(n) || 0));
     if (!n) return [];
-    if (n === 1) return [hex(a) || "#000000"];
-    var x = rgb(a), y = rgb(b), out = [];
+    var cs = (list || []).map(function (c) { return hex(c) || "#000000"; });
+    if (!cs.length) cs = [hex(DEFAULTS.a) || "#000000"];
+    if (n === 1 || cs.length === 1) { var once = []; for (var q = 0; q < n; q++) once.push(cs[0]); return once; }
+    var k = cs.length - 1, out = [];
     for (var i = 0; i < n; i++) {
       var t = i / (n - 1);
-      out.push(toHex([0, 1, 2].map(function (k) { return x[k] + (y[k] - x[k]) * t; })));
+      var seg = Math.min(k - 1, Math.floor(t * k));
+      var u = t * k - seg;
+      var x = rgb(cs[seg]), y = rgb(cs[seg + 1]);
+      out.push(toHex([0, 1, 2].map(function (c) { return x[c] + (y[c] - x[c]) * u; })));
     }
     return out;
+  }
+
+  // Как назвать опорный цвет в тексте ошибки. Два — по-старому «начальный/конечный» (их так и
+  // подписаны поля), больше — по номеру, чтобы человек понял, какое именно поле развалилось.
+  function stopName(i, n) {
+    if (n === 2) return i ? "конечный цвет" : "начальный цвет";
+    return "цвет " + (i + 1);
+  }
+
+  // Цвет для кнопки «Добавить Цвета»: первый из палитры, которого в списке ещё нет. Дубликат
+  // last-цвета выглядел бы как неработающая кнопка, а середина между последними слишком часто
+  // совпадает с уже имеющимся.
+  function nextStop(list) {
+    var have = (list || []).map(function (c) { return hex(c); });
+    for (var i = 0; i < PALETTE.length; i++) {
+      var c = hex(PALETTE[i]);
+      if (have.indexOf(c) < 0) return c;
+    }
+    var a = rgb(have[have.length - 2]), b = rgb(have[have.length - 1]);
+    return toHex([0, 1, 2].map(function (k) { return (a[k] + b[k]) / 2; }));
   }
 
   // Код перед знаком: `&#` + шесть hex-цифр — ровно как на странице-оригинале, без x и
@@ -79,22 +124,23 @@
     return "&x&" + h.split("").join("&");
   }
 
-  // Вход: {text, a, b, lower}. Выход: {ok, out, parts, colors, units, codes, chars, first,
-  // last, error}. parts — [{ch, code, color}] для живого превью, out — то, что уходит в буфер.
+  // Вход: {text, a, b, stops, lower}. Выход: {ok, out, parts, colors, stops, count, units, codes,
+  // chars, first, last, error}. parts — [{ch, code, color}] для живого превью, out — то, что
+  // уходит в буфер. a/b всегда первый и последний опорный: их читает selftest и старые вызовы.
   function build(o) {
     var opt = o || {};
-    var a = hex(opt.a == null ? DEFAULTS.a : opt.a);
-    var b = hex(opt.b == null ? DEFAULTS.b : opt.b);
+    var raw = stopList(opt);
+    var cols = raw.map(hex);
     var miss = [];
-    if (!a) miss.push("начальный цвет");
-    if (!b) miss.push("конечный цвет");
+    for (var i = 0; i < cols.length; i++) if (!cols[i]) miss.push(stopName(i, cols.length));
     var list = units(opt.text == null ? DEFAULTS.text : opt.text);
     var lower = !!opt.lower;
-    var colors = steps(a || "#000000", b || "#ffffff", list.length);
-    var parts = list.map(function (ch, i) { return { ch: ch, color: colors[i], code: code(colors[i], lower) }; });
+    var colors = ramp(cols, list.length);
+    var parts = list.map(function (ch, j) { return { ch: ch, color: colors[j], code: code(colors[j], lower) }; });
     var res = {
       ok: !miss.length,
-      a: a, b: b, lower: lower,
+      a: cols[0] || null, b: cols[cols.length - 1] || null, lower: lower,
+      stops: cols, count: cols.length,
       parts: parts, colors: colors,
       units: list.length,
       chars: list.join("").length,
@@ -111,13 +157,20 @@
   // странице-оригинале, чтобы результат был узнаваем, а не серая полоска.
   var DEFAULTS = { a: "#54daf4", b: "#545eb6", text: "Feather Hub", lower: false };
 
+  // Палитра для «Добавить Цвета» и потолок: больше восьми опорных знак не различает, а строка
+  // кодов растёт на 8 символов на знак независимо от их числа.
+  var PALETTE = ["#54daf4", "#545eb6", "#f45d9e", "#f4a83d", "#3ddc84", "#b06cff", "#ff6b4a", "#5ad1ff"];
+  var MAXSTOPS = 8;
+
   function clampHex(v, fallback) {
     return hex(v) || fallback;
   }
 
   return {
-    hex: hex, rgb: rgb, toHex: toHex, steps: steps, units: units,
-    code: code, bungee: bungee, build: build, clampHex: clampHex, DEFAULTS: DEFAULTS,
-    version: "0.1.1-rev7",
+    hex: hex, rgb: rgb, toHex: toHex, steps: steps, ramp: ramp, units: units,
+    stopList: stopList, stopName: stopName, nextStop: nextStop,
+    code: code, bungee: bungee, build: build, clampHex: clampHex,
+    DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
+    version: "0.1.1-rev8",
   };
 });

@@ -14,9 +14,12 @@
  * pills файлов внизу карточки редактора, байткод правой колонкой, тема obsidian по умолчанию.
  * Версия 0.1.1 rev5: эксплорер переехал на левый край, как в IDE, и появился канал
  * обновлений: чип в шапке, окно «Обновления» с прогрессом и подмена exe по кнопке.
- * Версия 0.1.1 rev7: вкладка «Градиент» — два #RRGGBB и текст, на выходе строка кодов
+ * Версия 0.1.1 rev7: вкладка «Градиент» — цвета и текст, на выходе строка кодов
  * &#RRGGBB по знаку, как её делает rgb.birdflop.com. Считает src/gradient.js, экран живёт
  * третьим переключателем в доке (Alt+G), состояние — в CFG.grad.
+ * Версия 0.1.1 rev8: в «Градиенте» кнопка «Добавить Цвета» — опорных цветов может быть от двух
+ * до восьми (кусочки интерполяции по отрезкам, CFG.grad.stops), а кнопка «Домой» в доке теперь
+ * действительно ведёт на главную страницу и из градиента, и из оболочки проекта.
  */
 (function (root) {
   "use strict";
@@ -858,6 +861,17 @@
     document.body.classList.toggle("home-mode", atHome());
     markChips();
     show();
+  }
+
+  // Кнопка «Домой» и Ctrl+H. В оболочке «Градиент» или «Проект» одного setHome(true) мало:
+  // show() отдаёт pane своей вкладке, и экран не менялся бы — поэтому сначала возврат к
+  // декомпилятору. Назад к архиву тумблер остаётся только там, где он и был нужен: главная
+  // уже открыта, а архив загружен.
+  function goHomeScreen() {
+    if (atHome() && S.shell === "de" && S.arc) { setHome(false); return "назад к архиву"; }
+    if (S.shell !== "de") setShell("de");
+    setHome(true);
+    return "главный экран";
   }
 
   function show() {
@@ -1878,7 +1892,7 @@
     } else if (mode === "grad") {
       setHome(false);
       show();
-      status("градиент — два цвета и текст, Alt+G назад");
+      status("градиент — цвета и текст, Alt+G назад");
     } else {
       updateChips();
       buildTree();
@@ -1892,27 +1906,51 @@
 
   var gradUI = null;   // живой экран вкладки: по нему RuinApp.gradient() перекрашивает DOM, а не только счёт
 
-  // Состояние вкладки. a/b храним как ввёл человек (можно печатать "#54d" и не потерять
-  // каретку), а движок сам говорит, цвет это или нет, и рисует красное поле.
+  // Состояние вкладки. stops — список опорных цветов КАК ИХ ВВЕЛ человек (можно печатать "#54d"
+  // и не потерять каретку), движок сам решает, цвет это или нет, и рисует красное поле. a/b —
+  // первый и последний: так настройки и вызовы rev7 (в том числе selftest в exe) продолжают
+  // работать, а экран с двумя цветами выглядит ровно как раньше.
   function gradState() {
     var D = (root.RuinGradient || {}).DEFAULTS || { a: "#54daf4", b: "#545eb6", text: "" };
     var g = CFG.grad || {};
+    var stops = (Array.isArray(g.stops) && g.stops.length ? g.stops : [g.a, g.b])
+      .map(function (v) { return typeof v === "string" ? v : ""; })
+      .slice(0, gradMax());
+    if (!stops.length) stops = [D.a, D.b];
+    if (stops.length === 1) stops = [stops[0], D.b];
     return {
-      a: typeof g.a === "string" ? g.a : D.a,
-      b: typeof g.b === "string" ? g.b : D.b,
+      stops: stops, a: stops[0], b: stops[stops.length - 1],
       text: typeof g.text === "string" ? g.text : D.text,
       lower: !!g.lower,
     };
   }
+  function gradMax() {
+    return (root.RuinGradient || {}).MAXSTOPS || 8;
+  }
   function gradPut(patch) {
     var st = gradState();
     if (patch) {
-      ["a", "b", "text"].forEach(function (k) { if (typeof patch[k] === "string") st[k] = patch[k]; });
+      if (Array.isArray(patch.stops) && patch.stops.length) {
+        st.stops = patch.stops.map(function (v) { return typeof v === "string" ? v : ""; });
+      }
+      if (typeof patch.a === "string") st.stops[0] = patch.a;
+      if (typeof patch.b === "string") st.stops[st.stops.length - 1] = patch.b;
+      if (typeof patch.text === "string") st.text = patch.text;
       if (patch.lower !== undefined) st.lower = !!patch.lower;
     }
-    CFG.grad = st;
+    var D = (root.RuinGradient || {}).DEFAULTS || { a: "#54daf4", b: "#545eb6" };
+    if (!st.stops.length) st.stops = [D.a, D.b];
+    if (st.stops.length === 1) st.stops = [st.stops[0], D.b];
+    CFG.grad = { stops: st.stops.slice(0, gradMax()), text: st.text, lower: !!st.lower };
     saveCfg();
-    return st;
+    return gradState();
+  }
+  // Поставить i-й опорный цвет, ничего вокруг не трогая.
+  function gradStop(i, v) {
+    var st = gradState();
+    if (i < 0 || i >= st.stops.length) return st;
+    st.stops[i] = v;
+    return gradPut({ stops: st.stops });
   }
   // Тот же результат в двух записях: &#RRGGBB (Vanilla 1.16+, Adventure) и &x&... (BungeeCord,
   // LiteBans) — второй нужен там, где &# не читают. Считается из одних и тех же цветов.
@@ -1988,26 +2026,69 @@
     box.appendChild(head);
 
     var cols = el("div", "gcolors");
-    var f = {};
-    [["a", "начальный цвет"], ["b", "конечный цвет"]].forEach(function (p) {
-      var key = p[0];
-      var cell = el("div", "gcolor");
-      var pick = el("input"); pick.type = "color"; pick.className = "gpick"; pick.title = "пипетка системы";
-      var inp = el("input"); inp.type = "text"; inp.className = "hexin mono"; inp.spellcheck = false; inp.maxLength = 9;
-      inp.placeholder = G ? G.DEFAULTS[key] : "#54daf4";
-      inp.title = "можно три цифры (#f49) или без решётки";
-      cell.appendChild(pick); cell.appendChild(inp); cell.appendChild(el("span", "gcap", p[1]));
-      inp.oninput = function () { gradPut(key === "a" ? { a: inp.value } : { b: inp.value }); gradUI.sync(); };
-      pick.oninput = function () { inp.value = pick.value; gradPut(key === "a" ? { a: pick.value } : { b: pick.value }); gradUI.sync(true); };
-      cols.appendChild(cell);
-      f[key] = { pick: pick, inp: inp };
-    });
+    var cells = [];   // по одной строке на опорный цвет; пересобираются, когда их число меняется
+
+    // Два цвета подписаны по-старому — их так же называет движок в ошибке. С тремя подпись по
+    // номеру: «цвет 2» в тексте ошибки обязано совпадать со второй строкой на экране.
+    function caption(n, i) {
+      if (n === 2) return i ? "конечный цвет" : "начальный цвет";
+      return "цвет " + (i + 1) + (i === 0 ? " · начало" : i === n - 1 ? " · конец" : "");
+    }
+
+    function buildCells() {
+      var n = gradState().stops.length;
+      cols.innerHTML = "";
+      cells = [];
+      gradState().stops.forEach(function (v, i) {
+        var cell = el("div", "gcolor");
+        var pick = el("input"); pick.type = "color"; pick.className = "gpick"; pick.title = "пипетка системы";
+        var inp = el("input"); inp.type = "text"; inp.className = "hexin mono"; inp.spellcheck = false; inp.maxLength = 9;
+        inp.placeholder = (G && G.PALETTE && G.PALETTE[i]) || (G ? G.DEFAULTS.a : "#54daf4");
+        inp.title = "можно три цифры (#f49) или без решётки";
+        var cap = el("span", "gcap", caption(n, i));
+        var del = el("button", "gdel", "×");
+        del.title = "убрать этот цвет";
+        inp.oninput = function () { gradStop(i, inp.value); gradUI.sync(); };
+        pick.oninput = function () { inp.value = pick.value; gradStop(i, pick.value); gradUI.sync(true); };
+        del.onclick = function () {
+          var st = gradState();
+          if (st.stops.length <= 2) { status("нужно минимум два цвета — градиент между ними", "warn"); return; }
+          gradPut({ stops: st.stops.filter(function (_, j) { return j !== i; }) });
+          gradUI.sync(true);
+          status("цвет убран — осталось " + pl(gradState().stops.length, "цвет", "цвета", "цветов"));
+        };
+        cell.appendChild(pick); cell.appendChild(inp); cell.appendChild(cap); cell.appendChild(del);
+        cols.appendChild(cell);
+        cells.push({ pick: pick, inp: inp, cap: cap, del: del });
+      });
+    }
+    buildCells();
     box.appendChild(cols);
 
     var bar = el("div", "gbar");
-    var swap = el("button", "btn glass", "Поменять местами");
-    swap.title = "начальный ↔ конечный";
-    swap.onclick = function () { var st = gradState(); gradPut({ a: st.b, b: st.a }); gradUI.sync(true); };
+    var add = el("button", "btn glass gadd", "Добавить Цвета");
+    add.title = "ещё один опорный цвет — градиент пойдёт через все по порядку";
+    add.onclick = function () {
+      var st = gradState();
+      if (st.stops.length >= gradMax()) {
+        status("дальше нельзя: " + pl(gradMax(), "цвет", "цвета", "цветов") + " максимум", "warn");
+        toast("максимум " + pl(gradMax(), "цвет", "цвета", "цветов") + " — лишние уберите крестиком", "warn");
+        return;
+      }
+      gradPut({ stops: st.stops.concat([(G && G.nextStop) ? G.nextStop(st.stops) : "#ffffff"]) });
+      gradUI.sync(true);
+      var now = gradState();
+      status("добавлен " + pl(now.stops.length, "цвет", "цвета", "цветов") + " — " + now.stops[now.stops.length - 1]);
+    };
+    bar.appendChild(add);
+    var swap = el("button", "btn glass", "Развернуть цвета");
+    swap.title = "порядок опорных цветов наоборот";
+    swap.onclick = function () {
+      var st = gradState();
+      gradPut({ stops: st.stops.slice().reverse() });
+      gradUI.sync(true);
+      status("порядок цветов перевёрнут");
+    };
     bar.appendChild(swap);
     var lw = el("label", "gcheck");
     var low = el("input"); low.type = "checkbox"; low.className = "glower";
@@ -2042,7 +2123,7 @@
     rs.title = "вернуть цвета и текст по умолчанию";
     rs.onclick = function () {
       var D = G.DEFAULTS;
-      CFG.grad = { a: D.a, b: D.b, text: D.text, lower: false };
+      CFG.grad = { stops: [D.a, D.b], text: D.text, lower: false };
       saveCfg();
       gradUI.sync(true);
       status("градиент сброшен по умолчанию");
@@ -2068,14 +2149,22 @@
       // Без него каретку не трогаем: перетирать то, что человек печатает, нельзя.
       sync: function (force) {
         var st = gradState(), r = gradResult(st), act = document.activeElement;
-        ["a", "b"].forEach(function (k) {
-          var c = G.hex(st[k]);
-          if (force && f[k].inp !== act) f[k].inp.value = st[k];
-          if (c && f[k].pick.value !== c) f[k].pick.value = c;
-          f[k].inp.classList.toggle("bad", !!st[k] && !c);
+        // Кнопка «Добавить Цвета» и крестик меняют ЧИСЛО строк — их надо пересобрать, иначе
+        // sync обновлял бы первые две, а лишние цвета висели бы нетронутыми.
+        if (cells.length !== st.stops.length) buildCells();
+        st.stops.forEach(function (v, i) {
+          var c = G.hex(v), cc = cells[i];
+          if (!cc) return;
+          if (force && cc.inp !== act) cc.inp.value = v;
+          if (c && cc.pick.value !== c) cc.pick.value = c;
+          cc.inp.classList.toggle("bad", !!v && !c);
+          cc.del.hidden = st.stops.length <= 2;
+          cc.cap.textContent = caption(st.stops.length, i);
         });
         if (force && ta !== act) ta.value = st.text;
         low.checked = !!st.lower;
+        add.disabled = st.stops.length >= gradMax();
+        add.textContent = st.stops.length >= gradMax() ? "Достигнут максимум" : "Добавить Цвета";
         var cap = 600, parts = r.parts.length > cap ? r.parts.slice(0, cap) : r.parts;
         prev.textContent = "";
         parts.forEach(function (p) {
@@ -2088,7 +2177,9 @@
         out.value = r.out;
         alt.value = r.ok ? r.alt : "";
         meta.textContent = pl(r.units, "знак", "знака", "знаков") + " · " +
-          pl(r.out.length, "символ", "символа", "символов") + " вывода" + (r.out.length > 1024 ? " · ~" + (r.out.length / 1024).toFixed(1) + " КБ" : "");
+          pl(r.out.length, "символ", "символа", "символов") + " вывода" +
+          (r.count > 2 ? " · " + pl(r.count, "цвет", "цвета", "цветов") : "") +
+          (r.out.length > 1024 ? " · ~" + (r.out.length / 1024).toFixed(1) + " КБ" : "");
         bad.textContent = r.ok ? "" : r.error;
         bad.hidden = !!r.ok;
         cp.disabled = !r.out;
@@ -3131,7 +3222,8 @@
       if (m !== undefined) setShell(String(m));
       return { shell: S.shell, home: atHome(), grad: !!document.querySelector(".grad"), bridge: !!bridge() };
     },
-    // Вкладка «Градиент»: патч {a,b,text,lower} -> пересчёт и перекраска экрана.
+    // Вкладка «Градиент»: патч {stops:[...]} или {a,b,text,lower} -> пересчёт и перекраска экрана.
+    // a и b — это первый и последний опорный цвет: вызовы rev7 продолжают работать как раньше.
     // 'copy' — то же, что кнопка «Копировать». Возвращает и цифры, и проверку, что DOM
     // сошёлся со счётом (domSync): selftest смотрит именно на них.
     gradient: function (patch) {
@@ -3141,7 +3233,8 @@
       if (gradUI) gradUI.sync(true);
       var gout = document.querySelector(".grad .gout");
       return {
-        ok: r.ok, a: st.a, b: st.b, lower: st.lower, text: st.text,
+        ok: r.ok, a: st.a, b: st.b, stops: st.stops.slice(), count: st.stops.length,
+        lower: st.lower, text: st.text,
         out: r.out, alt: r.alt, units: r.units, chars: r.chars, codes: r.codes,
         first: r.first, last: r.last, error: r.error || "",
         screen: !!gout, domSync: !!gout && gout.value === r.out,
@@ -3222,7 +3315,14 @@
     },
     setAccent: function (id) { CFG.accent = id; applyTheme(); saveCfg(); return { accent: id, css: cssVar("--accent") }; },
     themeIds: function () { return themeList().map(function (t) { return t.id; }); },
-    goHome: function (on) { setHome(on === undefined ? true : !!on); return this.info(); },
+    goHome: function (on) {
+      if (on === undefined) { goHomeScreen(); return this.info(); }
+      // true со аргументом = «покажи главную», включая выход из оболочки градиента/проекта:
+      // иначе selftest в градиенте жаловался бы, что home=true, а на экране всё та же вкладка.
+      if (on && S.shell !== "de") setShell("de");
+      setHome(!!on);
+      return this.info();
+    },
     homeInfo: function () {
       var h = document.querySelector(".home");
       return {
@@ -3575,7 +3675,7 @@
     $("btnClose").onclick = function () { closeArchive(false); };
     $("btnSettings").onclick = function () { openSettings(); };
     $("btnTheme").onclick = function () { var r = window.RuinApp.cycleTheme(); status("тема: " + r.name); };
-    $("btnHome").onclick = function () { setHome(!S.home); status(atHome() ? "главный экран" : "назад к архиву"); };
+    $("btnHome").onclick = function () { status(goHomeScreen()); };
     $("railSearch").onclick = function () { if (!S.arc) { $("file").click(); return; } $("search").focus(); $("search").select(); };
     $("railTree").onclick = function () {
       var anyOpen = document.querySelector("#tree .fold.open");
@@ -3683,7 +3783,7 @@
       else if ((e.ctrlKey || e.metaKey) && k === "e") { e.preventDefault(); toggleEdit(); }
       else if ((e.ctrlKey || e.metaKey) && k === "k") { e.preventDefault(); closeArchive(false); }
       else if ((e.ctrlKey || e.metaKey) && k === "b") { e.preventDefault(); if (S.shell === "proj") { projBuild(); } else if (S.arc) buildJar(); }
-      else if ((e.ctrlKey || e.metaKey) && k === "h") { e.preventDefault(); setHome(!S.home); }
+      else if ((e.ctrlKey || e.metaKey) && k === "h") { e.preventDefault(); status(goHomeScreen()); }
       else if ((e.ctrlKey || e.metaKey) && k === ",") { e.preventDefault(); openSettings(); }
     });
     window.addEventListener("error", function (e) {

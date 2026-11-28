@@ -727,6 +727,14 @@
   .grad .gcolors { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
   .grad .gcolor { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
   .grad .gcap { color: var(--muted); font-size: calc(var(--uifs) - 2.5px); }
+  /* Крестик прижат к правому краю своей строки: он относится к цвету, а не к панели, и рядом с
+     полем hex его случайно не нажать. */
+  .grad .gcolor .gcap { flex: 1 1 auto; }
+  .grad .gdel { flex: 0 0 auto; width: 24px; height: 24px; line-height: 1; border: 1px solid var(--line-2);
+    border-radius: 7px; background: var(--inset); color: var(--faint); font-size: calc(var(--uifs) + 2px); cursor: pointer; }
+  .grad .gdel:hover { border-color: var(--bad); color: var(--bad); background: var(--elev); }
+  .grad .gdel[hidden] { display: none; }
+  .grad .gbar .btn { white-space: nowrap; }
   .grad input.gpick { width: 32px; height: 28px; padding: 0; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); cursor: pointer; flex: 0 0 auto; }
   .grad input.gpick::-webkit-color-swatch-wrapper { padding: 2px; }
   .grad input.gpick::-webkit-color-swatch { border: 0; border-radius: 6px; }
@@ -781,7 +789,7 @@
         <span class="brand-name">Ruin <b>DE</b></span>
         <span class="pill-tag">Decompiler</span>
         <span class="beta">Beta</span>
-        <span class="ver" id="verChip">0.1.1 rev7</span>
+        <span class="ver" id="verChip">0.1.1 rev8</span>
       </span>
       <span class="hchip" id="projChip" title="Открытый архив"><b id="projName">нет архива</b></span>
       <span class="hchip kind" id="projKind" title="Что открыто">java</span>
@@ -796,7 +804,7 @@
           <svg viewBox="0 0 24 24"><path d="M4 6h6l2 2h8v10H4z"/><path d="M4 10h16"/></svg>
           <span class="lbl">Проект</span>
         </button>
-        <button class="mode-btn" id="smGrad" title="Градиент для чата: два цвета и текст, вывод кодами — Alt+G">
+        <button class="mode-btn" id="smGrad" title="Градиент для чата: цвета и текст, вывод кодами — Alt+G">
           <svg viewBox="0 0 24 24"><path d="M4 18h16"/><path d="M6 14l4-8 4 8"/><path d="M15 8h4v4h-4z"/></svg>
           <span class="lbl">Градиент</span>
         </button>

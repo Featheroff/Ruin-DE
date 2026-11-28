@@ -120,6 +120,65 @@ test("дефолты вкладки: градиент виден сразу, н�
   assert.deepEqual([G.DEFAULTS.a, G.DEFAULTS.b], ["#54daf4", "#545eb6"], "те же цвета, что на странице-оригинале");
 });
 
+test("несколько опорных цветов: два = ровно steps(), а stop обязан попасть в знак", () => {
+  for (const n of [0, 1, 2, 3, 8, 11, 20]) {
+    assert.deepEqual(G.ramp(["#54daf4", "#545eb6"], n), G.steps("#54daf4", "#545eb6", n),
+      "два цвета не должны вести себя иначе, чем раньше: n=" + n);
+  }
+  // Интерполяция по отрезкам: когда знаков на отрезок поровну, опорный цвет стоит ровно на своём
+  // месте. Если это сломается, «цвет 2» на экране будет просто украшением.
+  const three = G.ramp(["#00ff00", "#0000ff", "#ff0000"], 5);
+  assert.deepEqual(three, ["#00ff00", "#008080", "#0000ff", "#800080", "#ff0000"]);
+  const four = G.ramp(["#000000", "#555555", "#aaaaaa", "#ffffff"], 7);
+  assert.equal(four[0], "#000000");
+  assert.equal(four[2], "#555555", "каждый опорный должен быть виден в своём знаке");
+  assert.equal(four[4], "#aaaaaa");
+  assert.equal(four[6], "#ffffff");
+  for (const c of four) assert.ok(isHex(c), c);
+  assert.deepEqual(G.ramp(["#123456"], 4), ["#123456", "#123456", "#123456", "#123456"], "один опорный — без усреднения");
+  assert.deepEqual(G.ramp(["не цвет", "#ffffff"], 2), ["#000000", "#ffffff"], "битый не роняет вывод");
+});
+
+test("build со stops: a/b читаются по-старому, count и stops — по-новому", () => {
+  const r = G.build({ stops: ["#00ff00", "#0000ff", "#ff0000"], text: "ABCDE" });
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 3);
+  assert.equal(r.a, "#00ff00", "первый опорный = то же поле a");
+  assert.equal(r.b, "#ff0000", "последний опорный = то же поле b");
+  assert.equal(r.first, "#00ff00");
+  assert.equal(r.last, "#ff0000");
+  assert.equal(r.out.length, 5 * 8 + 5, "длина вывода не зависит от числа цветов");
+  assert.equal(r.out, "&#00FF00A&#008080B&#0000FFC&#800080D&#FF0000E");
+  // Тот же набор через {a,b} обязан давать ровно тот же вывод, иначе две кнопки расходятся.
+  const two = G.build({ a: "#54daf4", b: "#545eb6", text: "Birdflop" });
+  const same = G.build({ stops: ["#54daf4", "#545eb6"], text: "Birdflop" });
+  assert.equal(same.out, two.out);
+  assert.deepEqual(G.stopList({ a: "#111111", b: "#222222" }), ["#111111", "#222222"], "старая форма жива");
+  assert.deepEqual(G.stopList({ stops: ["#111111"] }), ["#111111"], "один опорный не додумываем");
+  assert.equal(G.stopList({ stops: [], a: "#abcdef" }).length, 2, "пустой stops = {a,b}, а не молчание");
+});
+
+test("битый опорный цвет назван по номеру, а не «начальный/конечный»", () => {
+  const mid = G.build({ stops: ["#ffffff", "х", "#000000"], text: "abc" });
+  assert.equal(mid.ok, false);
+  assert.match(mid.error, /цвет 2/);
+  assert.equal(mid.out, "", "пока цвет не выбран, строку в буфер давать нельзя");
+  assert.equal(mid.codes, 0);
+  const two = G.build({ a: "", b: "42" });
+  assert.match(two.error, /начальный цвет, конечный цвет/, "при двух — прежние подписи полей");
+  assert.equal(G.stopName(0, 3), "цвет 1");
+  assert.equal(G.stopName(2, 3), "цвет 3");
+});
+
+test("цвет для «Добавить Цвета» не повторяет уже выбранные", () => {
+  assert.equal(G.nextStop(["#54daf4", "#545eb6"]), "#f45d9e", "третий цвет должен быть сразу виден");
+  assert.equal(G.nextStop(["#f45d9e"]), "#54daf4", "из списка берутся по порядку, а не по алфавиту");
+  const all = G.PALETTE.slice(0, -1);
+  assert.ok(isHex(G.nextStop(all)), "когда палитра кончилась — тоже валидный hex");
+  assert.ok(G.PALETTE.every(isHex), "палитра — цвета, которые примет поле");
+  assert.equal(G.PALETTE.length, G.MAXSTOPS, "палитра ровно на потолок числа цветов");
+});
+
 test("units() и build() считаются по одному тексту", () => {
   for (const t of ["Feather Hub", "Привет, мир!", "", "a😀b", "  ", "&cцвет?"]) {
     const r = G.build({ text: t });

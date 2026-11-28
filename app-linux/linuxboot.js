@@ -233,6 +233,33 @@
       var bad = RuinApp.gradient({ a: "не цвет" });
       step(rep, "битый цвет назван ошибкой", !!(bad && !bad.ok && bad.error), JSON.stringify(bad && { ok: bad.ok, error: bad.error }));
       step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt), bad && bad.out + "|" + bad.alt);
+
+      // rev8: несколько опорных цветов — проверяем кнопкой, и кнопка «Домой» прямо из вкладки.
+      RuinApp.gradient({ stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
+      var ga = document.querySelector(".grad .gadd");
+      if (ga) { ga.click(); ga.click(); }
+      var m = RuinApp.gradient(null);
+      step(rep, "«Добавить Цвета» добавила два цвета", !!(ga && m && m.count === 4),
+        JSON.stringify(m && { count: m.count, stops: m.stops }) + (ga ? "" : " · кнопки .gadd нет"));
+      step(rep, "поля цвета пересобрались", document.querySelectorAll(".grad .hexin").length === 4,
+        document.querySelectorAll(".grad .hexin").length + " полей при 4 цветах");
+      step(rep, "длина вывода не зависит от числа цветов", !!(m && m.out.length === 11 * 8 + 11),
+        m && m.out.length + " вместо " + (11 * 8 + 11));
+      step(rep, "концы равны первому и последнему опорному", !!(m && m.first === "#54daf4" && m.last === "#f4a83d"),
+        m && m.first + "→" + m.last);
+      var gd = document.querySelector(".grad .gdel:not([hidden])");
+      if (gd) gd.click();
+      var m2 = RuinApp.gradient(null);
+      step(rep, "крестик убрал цвет", !!(gd && m2 && m2.count === 3),
+        (m2 && m2.count) + " · " + (gd ? "кнопка есть" : "кнопки .gdel нет"));
+      RuinApp.gradient({ stops: ["#54daf4", "#545eb6"] });
+      var hb = document.getElementById("btnHome");
+      if (hb) hb.click();
+      var hs = RuinApp.shell();
+      step(rep, "кнопка «Домой» из градиента ведёт на главную", !!(hs && hs.home && hs.shell === "de" && !hs.grad),
+        JSON.stringify(hs) + (hb ? "" : " · кнопки btnHome нет"));
+      RuinApp.goHome(false);
+      RuinApp.shell("grad");
       var back = RuinApp.shell("de");
       step(rep, "возврат в декомпилятор", !!(back && back.shell === "de" && !back.grad), JSON.stringify(back));
 

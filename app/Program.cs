@@ -1628,6 +1628,9 @@ namespace RuinDE
             public object gradDom { get; set; }
             public object gradBad { get; set; }
             public object gradLeft { get; set; }
+            public object gradAdd { get; set; }
+            public object gradDel { get; set; }
+            public object homeBtn { get; set; }
             public object cursor { get; set; }
             public object settings { get; set; }
             public object edit { get; set; }
@@ -1714,7 +1717,7 @@ namespace RuinDE
             catch { return "?"; }
         }
 
-        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» (rev7).</summary>
+        /// <summary>Новое в 0.1.1: темы, курсор, окно настроек, правка, сборка jar, закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева), канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов (rev7, rev8).</summary>
         public static async Task Ui(CoreWebView2 core, Report report, string outDir, bool projBuild = false)
         {
             var bad = new List<string>();
@@ -2017,10 +2020,10 @@ namespace RuinDE
             }
             await Eval(core, "RuinApp.openFirstClass()");
 
-            // Вкладка «Градиент»: свой экран, два цвета, текст и строка кодов &#RRGGBB.
+            // Вкладка «Градиент»: свой экран, опорные цвета, текст и строка кодов &#RRGGBB.
             // Считаем длину вывода и совпадение DOM с движком — на глаз строка выглядит
             // одинаково и с потерянным пробелом, и с усреднённым первым знаком.
-            report.grad = await Eval(core, "(function(){RuinApp.shell('grad');return RuinApp.gradient({a:'#22aa66',b:'#ff66aa',text:'Feather Hub'});})()");
+            report.grad = await Eval(core, "(function(){RuinApp.shell('grad');return RuinApp.gradient({stops:['#22aa66','#ff66aa'],text:'Feather Hub'});})()");
             if (Str(report.grad, "out") == null) bad.Add("градиент не ответил: " + Snip(report.grad));
             else
             {
@@ -2066,6 +2069,46 @@ namespace RuinDE
                 bad.Add("битый цвет не назван ошибкой: " + Snip(report.gradBad));
             if (!string.IsNullOrEmpty(Str(report.gradBad, "out")) || !string.IsNullOrEmpty(Str(report.gradBad, "alt")))
                 bad.Add("при битом цвете поля вывода не пусты: " + Snip(report.gradBad));
+
+            // rev8: несколько опорных цветов. Проверяем настоящей кнопкой, а не только счётчиком:
+            // поля должны появиться в DOM, а вывод остаться той же длины — 8 символов на знак,
+            // сколько бы цветов ни было. Иначе «Добавить Цвета» добавляла бы только путаницу.
+            await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6'],text:'Feather Hub'})");
+            report.gradAdd = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
+              var b=g.querySelector('.gadd');if(!b)return {noadd:1};b.click();b.click();var r=RuinApp.gradient(null);
+              return {n:r.count,fields:g.querySelectorAll('.hexin').length,picks:g.querySelectorAll('input[type=color]').length,
+                      dels:g.querySelectorAll('.gdel:not([hidden])').length,ok:r.ok,chars:r.out.length,alt:r.alt.length,
+                      first:r.first,last:r.last};})()");
+            if (Num(report.gradAdd, "n") != 4) bad.Add("кнопка «Добавить Цвета» не добавила цвета: " + Snip(report.gradAdd));
+            if (Num(report.gradAdd, "fields") != 4 || Num(report.gradAdd, "picks") != 4)
+                bad.Add("новых полей цвета в DOM нет: " + Snip(report.gradAdd));
+            if (Num(report.gradAdd, "dels") != 4) bad.Add("лишние цвета нельзя убрать крестиком: " + Snip(report.gradAdd));
+            if (!Truthy(report.gradAdd, "ok")) bad.Add("движок забраковал несколько цветов: " + Snip(report.gradAdd));
+            if (Num(report.gradAdd, "chars") != 11 * 8 + 11) bad.Add("при нескольких цветах съехала длина вывода: " + Snip(report.gradAdd));
+            if (Num(report.gradAdd, "alt") != 11 * 14) bad.Add("второй формат при нескольких цветах не 14 на знак: " + Snip(report.gradAdd));
+            if (Str(report.gradAdd, "first") != "#54daf4" || Str(report.gradAdd, "last") != "#f4a83d")
+                bad.Add("концы многоцветного градиента не равны первому и последнему опорному: " + Snip(report.gradAdd));
+
+            // Крестик в строке — обратная операция: цвет и поле должны исчезнуть.
+            report.gradDel = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
+              var d=g.querySelector('.gdel:not([hidden])');if(!d)return {nodes:1};d.click();var r=RuinApp.gradient(null);
+              return {n:r.count,fields:g.querySelectorAll('.hexin').length,ok:r.ok};})()");
+            if (Num(report.gradDel, "n") != 3 || Num(report.gradDel, "fields") != 3)
+                bad.Add("крестик не убрал цвет: " + Snip(report.gradDel));
+            if (!Truthy(report.gradDel, "ok")) bad.Add("после удаления цвета вывод забракован: " + Snip(report.gradDel));
+
+            // Кнопка «Домой» из вкладки: в rev7 она только ставила флаг, а show() рисовал ту же
+            // вкладку. Проверяем настоящим кликом и что на экране действительно главная.
+            await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6']})");
+            report.homeBtn = await Eval(core, @"(function(){var b=document.getElementById('btnHome');if(!b)return {none:1};b.click();
+              var s=RuinApp.shell();return {shell:s.shell,home:s.home,hero:!!document.querySelector('.home .hero'),
+                      grad:!!document.querySelector('.grad')};})()");
+            if (Str(report.homeBtn, "shell") != "de" || !Truthy(report.homeBtn, "home") ||
+                !Truthy(report.homeBtn, "hero") || Truthy(report.homeBtn, "grad"))
+            {
+                bad.Add("кнопка «Домой» из «Градиента» не ведёт на главную страницу: " + Snip(report.homeBtn));
+            }
+            await Eval(core, "RuinApp.goHome(false)");
             await Eval(core, "RuinApp.shell('de')");
             report.gradLeft = await Eval(core, "({grad:!!document.querySelector('.grad'),mode:RuinApp.info().shell})");
             if (Truthy(report.gradLeft, "grad")) bad.Add("экран градиента остался в DOM после возврата в декомпилятор");
@@ -2329,6 +2372,18 @@ namespace RuinDE
             report.grad = await Eval(core, "RuinApp.gradient({a:'#55daf4',b:'#f45d9e',text:'Feather Hub'})");
             await Task.Delay(350);
             Shot("grad-colored");
+            // rev8: четыре опорных цвета на экране и возврат кнопкой «Домой» прямо из вкладки.
+            await Eval(core, "RuinApp.gradient({stops:['#54daf4','#f4a83d','#f45d9e','#545eb6'],text:'Feather Hub'})");
+            await Task.Delay(300);
+            Shot("grad-multi");
+            report.homeBtn = await Eval(core, "(function(){var b=document.getElementById('btnHome');if(!b)return {none:1};" +
+                "b.click();var s=RuinApp.shell();return {shell:s.shell,home:s.home,hero:!!document.querySelector('.home .hero')};})()");
+            await Task.Delay(300);
+            Shot("home-from-grad");
+            await Eval(core, "RuinApp.goHome(false)");
+            await Eval(core, "RuinApp.shell('grad')");
+            await Eval(core, "RuinApp.gradient({stops:['#55daf4','#f45d9e'],text:'Feather Hub'})");
+            await Task.Delay(250);
             report.gradCopy = await Eval(core, "RuinApp.gradient('copy')");
             await Task.Delay(400);
             // navigator.clipboard отвечает промисом: окно скрыто, и синхронно дождаться его
