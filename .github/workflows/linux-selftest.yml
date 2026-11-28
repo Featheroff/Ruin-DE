@@ -123,6 +123,28 @@ jobs:
           grep -E '"asset":[[:space:]]*"Ruin-DE-linux-x64.tar.gz"' "$RUNNER_TEMP/update-check.json" \
             || { echo "выбран не linux-ассет — см. вывод выше"; exit 1; }
 
+      - name: канал обновлений против настоящего релиза
+        run: |
+          # То же самое, но без подставки: реальный api.github.com. Проверяем только
+          # одно — если в релизе есть файл для Linux, выбран должен быть он.
+          ./dist-linux/Ruin-DE --update-check > "$RUNNER_TEMP/real-check.txt" 2>&1 || true
+          sed -n '1,30p' "$RUNNER_TEMP/real-check.txt"
+          node -e '
+            const fs = require("fs");
+            const txt = fs.readFileSync(process.env.RUNNER_TEMP + "/real-check.txt", "utf8");
+            const i = txt.indexOf("{");
+            const got = i < 0 ? "" : (JSON.parse(txt.slice(i, txt.lastIndexOf("}") + 1)).asset || "");
+            fetch("https://api.github.com/repos/Featheroff/Ruin-DE/releases/latest")
+              .then(r => r.json())
+              .then(r => {
+                const list = (r.assets || []).map(a => a.name);
+                const have = list.some(n => /linux/i.test(n));
+                console.log("тег: " + r.tag_name + " · файлы в релизе: " + list.join(", "));
+                console.log("для Linux есть файл: " + (have ? "да" : "нет") + " · выбрано сборкой: " + (got || "ничего"));
+                if (have && !/linux/i.test(got)) { console.error("выбран не linux-файл"); process.exit(1); }
+              });
+          '
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
