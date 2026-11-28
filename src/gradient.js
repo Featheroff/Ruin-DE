@@ -128,48 +128,59 @@
     return "&x&" + h.split("").join("&");
   }
 
-  // MiniMessage (Paper/Adventure) — третий формат, его просят в чате студии. Здесь кодов на
-  // знак нет вообще: один тег со списком опорных цветов, а интерполирует сам движок.
-  // Синтаксис сверен со справочником формата: `<gradient:[color1]:[color...]:[phase]>`,
-  // аргументы — «a list of 1 to n colors, either hex or named colors» и фаза от -1 до 1.
-  // Источник: Adventure MiniMessage «Format» (зеркало в репозитории PaperMC/docs, файл
-  // src/content/docs/adventure/minimessage/format.mdx, проверено 28.11.2026) — там же
-  // пример `<gradient:#5e4fa2:#f79459>` и правило «tag open characters (<) can be escaped
-  // with a leading backslash». Отсюда miniEsc: угловую скобку в тексте показываем как `\<`.
-  function miniEsc(text) {
-    return String(text == null ? "" : text).replace(/</g, "\\<");
+  // MiniMessage (Paper/Adventure) — второй, компактный формат: кодов на знак нет вообще, один
+  // тег со списком опорных цветов, а интерполирует принимающий движок. Синтаксис сверен со
+  // справочником формата: `<gradient:[color1]:[color...]:[phase]>`, аргументы — «a list of 1 to
+  // n colors, either hex or named colors» и фаза от -1 до 1. Источник: Adventure MiniMessage
+  // «Format» (зеркало в репозитории PaperMC/docs, файл src/content/docs/adventure/minimessage/
+  // format.mdx; сверено 28.11.2026 по docs.papermc.io/adventure/minimessage/format) — там же
+  // пример `<gradient:#5e4fa2:#f79459>` и правило:
+  //   «In plain text, tag open characters (<) can be escaped with a leading backslash (\).
+  //    ... the escape character can be escaped in places where it would otherwise be relevant.»
+  // Отсюда два шага в правильном порядке: сначала удвоить обратные слэши, потом экранировать '<'.
+  // Регистр hex — как в code(): по умолчанию заглавные, с lower:true строчные.
+  // escape:false оставляет текст как есть — это нужно, когда человек осознанно вставляет в него
+  // свои MiniMessage-теги. Идея и формулировка — из PR #1 (OnixNine), принято в rev9.
+  function mmEscape(text) {
+    return String(text == null ? "" : text).replace(/\\/g, "\\\\").replace(/</g, "\\<");
   }
 
-  function mini(list, text) {
-    var cs = [];
-    (list || []).forEach(function (c) { var h = hex(c); if (h) cs.push(h.toLowerCase()); });
+  function mini(list, text, lower, escape) {
+    var cs = (list || []).map(hex);
     if (!cs.length) return "";
-    return "<gradient:" + cs.join(":") + ">" + miniEsc(text) + "</gradient>";
+    for (var i = 0; i < cs.length; i++) if (!cs[i]) return "";
+    var t = String(text == null ? "" : text);
+    if (!t) return "";
+    return "<gradient:" + cs.map(function (c) { return lower ? c : c.toUpperCase(); }).join(":") + ">" +
+      (escape === false ? t : mmEscape(t)) + "</gradient>";
   }
 
-  // Вход: {text, a, b, stops, lower}. Выход: {ok, out, parts, colors, stops, count, units, codes,
-  // chars, first, last, error}. parts — [{ch, code, color}] для живого превью, out — то, что
-  // уходит в буфер. a/b всегда первый и последний опорный: их читает selftest и старые вызовы.
+  // Вход: {text, a, b, stops, lower, escape}. Выход: {ok, out, mm, parts, colors, stops, count,
+  // units, codes, chars, first, last, error}. parts — [{ch, code, color}] для живого превью,
+  // out — посимвольная строка, mm — компактный MiniMessage. a/b всегда первый и последний
+  // опорный: их читает selftest и старые вызовы.
   function build(o) {
     var opt = o || {};
     var raw = stopList(opt);
     var cols = raw.map(hex);
     var miss = [];
     for (var i = 0; i < cols.length; i++) if (!cols[i]) miss.push(stopName(i, cols.length));
-    var list = units(opt.text == null ? DEFAULTS.text : opt.text);
+    var text = opt.text == null ? DEFAULTS.text : opt.text;
+    var list = units(text);
     var lower = !!opt.lower;
+    var escape = opt.escape !== false;
     var colors = ramp(cols, list.length);
     var parts = list.map(function (ch, j) { return { ch: ch, color: colors[j], code: code(colors[j], lower) }; });
     var res = {
       ok: !miss.length,
-      a: cols[0] || null, b: cols[cols.length - 1] || null, lower: lower,
+      a: cols[0] || null, b: cols[cols.length - 1] || null, lower: lower, escape: escape,
       stops: cols, count: cols.length,
       parts: parts, colors: colors,
       units: list.length,
       chars: list.join("").length,
       codes: miss.length ? 0 : parts.length,
       out: miss.length ? "" : parts.map(function (p) { return p.code + p.ch; }).join(""),
-      mini: (miss.length || !list.length) ? "" : mini(cols, opt.text == null ? DEFAULTS.text : opt.text),
+      mm: miss.length ? "" : mini(cols, text, lower, escape),
       first: colors.length ? colors[0] : null,
       last: colors.length ? colors[colors.length - 1] : null,
     };
@@ -193,7 +204,7 @@
   return {
     hex: hex, rgb: rgb, toHex: toHex, steps: steps, ramp: ramp, units: units,
     stopList: stopList, stopName: stopName, nextStop: nextStop,
-    code: code, bungee: bungee, mini: mini, miniEsc: miniEsc, build: build, clampHex: clampHex,
+    code: code, bungee: bungee, mini: mini, mmEscape: mmEscape, build: build, clampHex: clampHex,
     DEFAULTS: DEFAULTS, PALETTE: PALETTE, MAXSTOPS: MAXSTOPS,
     version: "0.1.1-rev9",
   };

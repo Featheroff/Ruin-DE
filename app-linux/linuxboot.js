@@ -223,30 +223,76 @@
       var want = 11 * 8 + 11;
       step(rep, "длина вывода 8 символов на знак", r && r.out && r.out.length === want, r && r.out && r.out.length + " вместо " + want);
       step(rep, "второй формат 14 символов на знак", r && r.alt && r.alt.length === 11 * 14, r && r.alt && r.alt.length);
-      // rev9: MiniMessage — третий формат, его просят Paper-серверы. Проверяем тег целиком:
-      // порядок цветов, строчный hex и текст внутри. «Похоже на градиент» тут ничего не значит.
-      step(rep, "MiniMessage-тег собран", r && r.mini === "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>", r && r.mini);
-      var gm = document.querySelector(".grad .gmini");
-      step(rep, "поле MiniMessage в DOM", !!gm && gm.value === r.mini, gm ? String(gm.value).slice(0, 46) : "нет .grad .gmini");
-      step(rep, "кнопка копирования MiniMessage есть", !!document.querySelector(".grad .gminicopy"), "нет .grad .gminicopy");
-      step(rep, "поле MiniMessage не заблокировано", !!gm && !gm.disabled, gm ? "disabled" : "нет поля");
+      // rev9: MiniMessage — третий формат, его просят Paper-серверы. Он не второе поле, а
+      // переключатель: тег показывает ТО ЖЕ поле вывода, что и строку кодов. Проверяем тег
+      // целиком — порядок цветов, регистр и текст внутри. «Похоже на градиент» тут ничего не значит.
+      step(rep, "MiniMessage-тег собран", r && r.mm === "<gradient:#22AA66:#FF66AA>Feather Hub</gradient>", r && r.mm);
       step(rep, "концы равны выбранным цветам", r && r.first === "#22aa66" && r.last === "#ff66aa", r && r.first + "→" + r.last);
       var dom = document.querySelector(".grad .gout");
       step(rep, "поле вывода в DOM", !!dom && dom.value === r.out, dom ? dom.value.slice(0, 40) : "нет .grad .gout");
+
+      // Первый запуск: сохранённых настроек нет, поля обязаны быть заполнены дефолтами. До
+      // фикса из PR #1 (OnixNine) пустой CFG.grad давал две пустые строки — «вкладка чистая,
+      // градиент не работает». Заходим, сняв CFG.grad, и возвращаем то, что было.
+      var was = (RuinApp.settings().cfg || {}).grad;
+      RuinApp.setOption("grad", null);
+      var fr = RuinApp.gradient(null);
+      var fvals = [].map.call(document.querySelectorAll(".grad .hexin"), function (i) { return i.value; }).join(",");
+      RuinApp.setOption("grad", was);
+      RuinApp.gradient(null);
+      step(rep, "первый запуск: поля не пустые", fvals === "#54daf4,#545eb6" && fr.ok && fr.out.length === 11 * 8 + 11,
+        fvals + " · " + (fr && fr.out ? fr.out.length : 0));
+
+      step(rep, "переключатель формата в DOM", document.querySelectorAll(".grad .gfmtbtn").length === 2,
+        document.querySelectorAll(".grad .gfmtbtn").length + " кнопок формата");
+
+      var fm = RuinApp.gradient({ format: "mini" });
+      step(rep, "MiniMessage включился", !!(fm && fm.format === "mini" && fm.out === fm.mm),
+        JSON.stringify(fm && { format: fm.format, out: String(fm.out).slice(0, 44) }));
+      step(rep, "поле вывода показало тег", !!dom && dom.value === fm.mm, dom ? dom.value.slice(0, 44) : "нет поля");
+      step(rep, "посимвольная строка не пропала", fm && fm.hex && fm.hex.length === want,
+        fm && fm.hex && fm.hex.length + " вместо " + want);
+      var fb = document.querySelector(".grad .gfmtbtn[data-fmt=mini]");
+      if (fb) fb.click();
+      var fq = RuinApp.gradient(null);
+      step(rep, "клик по переключателю меняет формат", !!(fb && fq.format === "mini" && fb.classList.contains("on")),
+        JSON.stringify(fq && { format: fq.format }) + (fb ? "" : " · кнопки .gfmtbtn нет"));
+      var ew = document.querySelector(".grad .gescape");
+      step(rep, "галочка экранирования активна в MiniMessage", !!(ew && !ew.disabled && !ew.checked),
+        ew ? "disabled=" + ew.disabled + " checked=" + ew.checked : "нет .grad .gescape");
+
+      // Экранирование — то, за что PR #1 цеплялся сильнее всего: '<' в тексте закрыл бы тег.
+      var es = RuinApp.gradient({ text: "a<b\\c" });
+      step(rep, "MiniMessage экранирует < и \\", es && es.mm === "<gradient:#22AA66:#FF66AA>a\\<b\\\\c</gradient>",
+        es && es.mm);
+      if (ew) ew.click();
+      var er = RuinApp.gradient(null);
+      step(rep, "галочка «не экранировать» выключает его", !!(ew && er.escape === false &&
+        er.mm === "<gradient:#22AA66:#FF66AA>a<b\\c</gradient>"), JSON.stringify(er && { escape: er.escape, mm: String(er.mm).slice(0, 44) }));
+
+      var fh = RuinApp.gradient({ format: "hex", escape: true, text: "Feather Hub" });
+      var eh = document.querySelector(".grad .gescape");
+      step(rep, "в &#RRGGBB галочка не мешает", !!(fh.format === "hex" && eh && eh.disabled),
+        JSON.stringify(fh && { format: fh.format }) + (eh ? " disabled=" + eh.disabled : " · нет галочки"));
       var c = RuinApp.gradient("copy");
       note(rep, "копирование", (c && c.proof) + " · copied=" + (c && c.copied));
       step(rep, "копирование не враньё", !!(c && (c.proof === "execCommand" || c.proof === "clipboard" || c.copied === false)),
         JSON.stringify(c && { proof: c.proof, copied: c.copied }));
-      // Кнопка MiniMessage — отдельная дорога: человек жмёт её, ожидая тег, а не строку кодов.
-      var cm = RuinApp.gradient("copy:mini");
+      // Копирование в MiniMessage — отдельная дорога: человек жмёт кнопку, ожидая тег, а не
+      // строку кодов. «скопировано то, что видно в поле» проверяем именно так.
+      RuinApp.gradient({ format: "mini" });
+      var wantMm = dom ? dom.value : "";
+      var cm = RuinApp.gradient("copy");
       note(rep, "копирование MiniMessage", (cm && cm.proof) + " · copied=" + (cm && cm.copied));
       step(rep, "копирование MiniMessage не враньё", !!(cm && (cm.proof === "execCommand" || cm.proof === "clipboard" || cm.copied === false)),
         JSON.stringify(cm && { proof: cm.proof, copied: cm.copied }));
-      step(rep, "кнопка MiniMessage работает с тегом", !!(cm && cm.mini === "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>"),
-        JSON.stringify(cm && { proof: cm.proof, copied: cm.copied, mini: String(cm.mini || "").slice(0, 40) }));
+      step(rep, "в буфер ушёл тег, а не коды", !!(cm && cm.format === "mini" && cm.out === cm.mm && cm.out === wantMm &&
+        cm.out === "<gradient:#22AA66:#FF66AA>Feather Hub</gradient>"),
+        JSON.stringify(cm && { proof: cm.proof, copied: cm.copied, out: String(cm.out).slice(0, 44) }));
+      RuinApp.gradient({ format: "hex" });
       var bad = RuinApp.gradient({ a: "не цвет" });
       step(rep, "битый цвет назван ошибкой", !!(bad && !bad.ok && bad.error), JSON.stringify(bad && { ok: bad.ok, error: bad.error }));
-      step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt && !bad.mini), bad && bad.out + "|" + bad.alt + "|" + bad.mini);
+      step(rep, "при битом цвете поля вывода пусты", !!(bad && !bad.out && !bad.alt && !bad.mm), bad && bad.out + "|" + bad.alt + "|" + bad.mm);
 
       // rev8: несколько опорных цветов — проверяем кнопкой, и кнопка «Домой» прямо из вкладки.
       RuinApp.gradient({ stops: ["#54daf4", "#545eb6"], text: "Feather Hub" });
@@ -261,15 +307,15 @@
         m && m.out.length + " вместо " + (11 * 8 + 11));
       step(rep, "концы равны первому и последнему опорному", !!(m && m.first === "#54daf4" && m.last === "#f4a83d"),
         m && m.first + "→" + m.last);
-      step(rep, "тег перечисляет все опорные цвета", !!(m && m.mini === "<gradient:#54daf4:#545eb6:#f45d9e:#f4a83d>Feather Hub</gradient>"),
-        m && String(m.mini).slice(0, 64));
+      step(rep, "тег перечисляет все опорные цвета", !!(m && m.mm === "<gradient:#54DAF4:#545EB6:#F45D9E:#F4A83D>Feather Hub</gradient>"),
+        m && String(m.mm).slice(0, 64));
       var gd = document.querySelector(".grad .gdel:not([hidden])");
       if (gd) gd.click();
       var m2 = RuinApp.gradient(null);
       step(rep, "крестик убрал цвет", !!(gd && m2 && m2.count === 3),
         (m2 && m2.count) + " · " + (gd ? "кнопка есть" : "кнопки .gdel нет"));
-      step(rep, "крестик убрал цвет и из тега", !!(m2 && (String(m2.mini).match(/#[0-9a-f]{6}/g) || []).length === 3),
-        m2 && String(m2.mini).slice(0, 64));
+      step(rep, "крестик убрал цвет и из тега", !!(m2 && (String(m2.mm).match(/#[0-9a-fA-F]{6}/g) || []).length === 3),
+        m2 && String(m2.mm).slice(0, 64));
       RuinApp.gradient({ stops: ["#54daf4", "#545eb6"] });
       var hb = document.getElementById("btnHome");
       if (hb) hb.click();

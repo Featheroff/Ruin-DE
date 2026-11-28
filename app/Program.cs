@@ -1626,14 +1626,18 @@ namespace RuinDE
             public object gradClip { get; set; }
             public object gradClipHost { get; set; }
             public object gradDom { get; set; }
+            public object gradFirst { get; set; }
             public object gradBad { get; set; }
             public object gradLeft { get; set; }
             public object gradAdd { get; set; }
             public object gradDel { get; set; }
-            public object gradMini { get; set; }
-            public object gradMiniCopy { get; set; }
-            public object gradMiniClip { get; set; }
-            public object gradMiniClipHost { get; set; }
+            public object gradMm { get; set; }
+            public object gradMmEsc { get; set; }
+            public object gradMmRaw { get; set; }
+            public object gradMmUi { get; set; }
+            public object gradMmCopy { get; set; }
+            public object gradMmClip { get; set; }
+            public object gradMmClipHost { get; set; }
             public object homeBtn { get; set; }
             public object layoutRows { get; set; }
             public object layoutGrad { get; set; }
@@ -2071,19 +2075,77 @@ namespace RuinDE
             if ((Str(report.gradDom, "out") ?? "") != (Str(report.grad, "out") ?? ""))
                 bad.Add("поле вывода не совпало со счётом: " + Snip(report.gradDom));
 
-            // rev9: MiniMessage — третий формат, его просят в чате студии (Paper/Adventure), где
-            // коды на знак не нужны вовсе. Сверяем тег целиком: цвета по порядку, hex строчными,
-            // текст внутри и закрывающий тег. Плюс поле с кнопкой в DOM — экран не должен расходиться
-            // с движком, иначе человек скопирует пустую строку.
-            report.gradMini = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
-              var r=RuinApp.gradient(null),f=g.querySelector('.gmini'),b=g.querySelector('.gminicopy');
-              return {mini:r.mini,dom:f?f.value:'',field:!!f,btn:!!b,sync:!!f&&f.value===r.mini,live:!f||!f.disabled};})()");
-            if (Str(report.gradMini, "mini") != "<gradient:#22aa66:#ff66aa>Feather Hub</gradient>")
-                bad.Add("MiniMessage-тег не тот: " + Snip(report.gradMini));
-            if (!Truthy(report.gradMini, "field")) bad.Add("поля MiniMessage на вкладке нет: " + Snip(report.gradMini));
-            if (!Truthy(report.gradMini, "btn")) bad.Add("кнопки копирования MiniMessage на вкладке нет: " + Snip(report.gradMini));
-            if (!Truthy(report.gradMini, "sync")) bad.Add("поле MiniMessage разошлось с движком: " + Snip(report.gradMini));
-            if (!Truthy(report.gradMini, "live")) bad.Add("поле MiniMessage заблокировано при готовом теге: " + Snip(report.gradMini));
+            // Первый запуск: сохранённых настроек нет, и поля обязаны быть заполнены дефолтами.
+            // До PR #1 (OnixNine) пустой CFG.grad давал [undefined, undefined] → две пустые строки:
+            // вкладка открывалась чистой, и «градиент не работает» было нечем проверить. Сюда
+            // заходим, сняв CFG.grad целиком, и обязательно возвращаем то, что было.
+            report.gradFirst = await Eval(core, @"(function(){
+              var was=(RuinApp.settings().cfg||{}).grad;
+              RuinApp.setOption('grad',null);var r=RuinApp.gradient(null);
+              var v=[].map.call(document.querySelectorAll('.grad .hexin'),function(i){return i.value;}).join(',');
+              RuinApp.setOption('grad',was);RuinApp.gradient(null);
+              return {vals:v,fields:v.split(',').length,ok:r.ok,out:r.out.length,stops:(r.stops||[]).join(',')};})()");
+            if (Num(report.gradFirst, "fields") != 2 || Str(report.gradFirst, "vals") != "#54daf4,#545eb6")
+                bad.Add("при первом запуске поля цвета пустые: " + Snip(report.gradFirst));
+            if (!Truthy(report.gradFirst, "ok") || Num(report.gradFirst, "out") != 11 * 8 + 11)
+                bad.Add("при первом запуске вывод не посчитан: " + Snip(report.gradFirst));
+
+            // rev9: MiniMessage — компактный <gradient:...> для Paper/Adventure, его просят в чате
+            // студии. Формат переключается, а не добавляется вторым полем: out = выбранное, hex —
+            // прежняя посимвольная строка, она обязана остаться доступной. Регистр hex по умолчанию
+            // заглавный, как в code(): тег сверяется целиком, «похоже на градиент» тут ничего не значит.
+            report.gradMm = await Eval(core, @"(function(){
+              var r=RuinApp.gradient({format:'mini',stops:['#22aa66','#ff66aa'],text:'Feather Hub'});
+              var g=document.querySelector('.grad .gout');
+              return {ok:r.ok,format:r.format,out:r.out,hex:r.hex,mm:r.mm,domSync:r.domSync,
+                      screen:g?g.value:null};})()");
+            if (!Truthy(report.gradMm, "ok")) bad.Add("MiniMessage забракован движком: " + Snip(report.gradMm));
+            if (Str(report.gradMm, "format") != "mini") bad.Add("формат не переключился на MiniMessage: " + Snip(report.gradMm));
+            if ((Str(report.gradMm, "out") ?? "") != "<gradient:#22AA66:#FF66AA>Feather Hub</gradient>")
+                bad.Add("MiniMessage собран не так: " + Snip(report.gradMm));
+            if ((Str(report.gradMm, "hex") ?? "").Length != 11 * 8 + 11)
+                bad.Add("старая посимвольная строка пропала при MiniMessage: " + Snip(report.gradMm));
+            if (!Truthy(report.gradMm, "domSync") || (Str(report.gradMm, "screen") ?? "") != (Str(report.gradMm, "out") ?? ""))
+                bad.Add("поле вывода не показало MiniMessage: " + Snip(report.gradMm));
+
+            // '<' в тексте открывает тег, поэтому по умолчанию он и обратный слэш экранируются —
+            // ровно как написано в справочнике MiniMessage. Галочка «не экранировать» — осознанное
+            // исключение: человек вставляет свои теги. Проверка на живом тексте 'a<b\c'.
+            report.gradMmEsc = await Eval(core, @"(function(){
+              var a=RuinApp.gradient({text:'a<b\\c'});
+              var e=document.querySelector('.grad .gescape');
+              return {out:a.out,checked:!!(e&&e.checked),disabled:!!(e&&e.disabled)};})()");
+            if ((Str(report.gradMmEsc, "out") ?? "") != "<gradient:#22AA66:#FF66AA>a\\<b\\\\c</gradient>")
+                bad.Add("MiniMessage не экранировал < или \\: " + Snip(report.gradMmEsc));
+            if (Truthy(report.gradMmEsc, "checked") || Truthy(report.gradMmEsc, "disabled"))
+                bad.Add("галочка «не экранировать» при MiniMessage не в рабочем состоянии: " + Snip(report.gradMmEsc));
+
+            report.gradMmRaw = await Eval(core, @"(function(){
+              var e=document.querySelector('.grad .gescape');if(!e)return {none:1};
+              e.click();var r=RuinApp.gradient(null);
+              return {checked:e.checked,escape:r.escape,out:r.out};})()");
+            if (!Truthy(report.gradMmRaw, "checked") || Truthy(report.gradMmRaw, "escape"))
+                bad.Add("галочка «не экранировать» не отключила экранирование: " + Snip(report.gradMmRaw));
+            if ((Str(report.gradMmRaw, "out") ?? "") != "<gradient:#22AA66:#FF66AA>a<b\\c</gradient>")
+                bad.Add("при выключенном экранировании текст изменён: " + Snip(report.gradMmRaw));
+
+            // Переключатель в интерфейсе, а не только в API: клик по «MiniMessage» и обратно по
+            // «&#RRGGBB». Человек пользуется кнопкой, и именно кнопка обязана менять вывод.
+            report.gradMmUi = await Eval(core, @"(function(){
+              RuinApp.gradient({text:'Feather Hub',escape:true});
+              var b=document.querySelector('.grad .gfmtbtn[data-fmt=mini]');if(!b)return {none:1};
+              b.click();var r=RuinApp.gradient(null);
+              var on=b.classList.contains('on');
+              var h=document.querySelector('.grad .gfmtbtn[data-fmt=hex]');if(h)h.click();
+              var back=RuinApp.gradient(null);
+              return {format:r.format,on:on,back:back.format,backHex:back.hex};})()");
+            if (Str(report.gradMmUi, "format") != "mini" || !Truthy(report.gradMmUi, "on"))
+                bad.Add("переключатель не включил MiniMessage: " + Snip(report.gradMmUi));
+            if (Str(report.gradMmUi, "back") != "hex" || (Str(report.gradMmUi, "backHex") ?? "").Length != 11 * 8 + 11)
+                bad.Add("переключатель не вернул &#RRGGBB: " + Snip(report.gradMmUi));
+
+            // Дальше проверки rev8 снова ждут посимвольный формат.
+            await Eval(core, "RuinApp.gradient({format:'hex',escape:true,text:'Feather Hub',stops:['#54daf4','#545eb6']})");
 
             // Тот же замер рядами, но внутри вкладки: в rev9 к градиенту добавились строки формата,
             // и именно они могли сдвинуть кнопки. Для Linux это прямой ответ на «наезд кнопок».
@@ -2106,29 +2168,41 @@ namespace RuinDE
             };
             if (!clipProof) bad.Add("копирование не подтверждено: " + Snip(report.gradCopy) + " / " + Snip(report.gradClipHost) + " / " + Snip(report.gradClip));
 
-            // Вторая кнопка обязана класть в буфер тег, а не строку кодов: «нажал Мини — получил
-            // &#..» это тот же класс бага, что и «скопировано» без копирования. Доказательство —
-            // то же: след нативной записи, true от execCommand или выполненный промис clipboard.
-            report.gradMiniCopy = await Eval(core, "RuinApp.gradient('copy:mini')");
+            // Кнопка «Копировать» обязана отдавать ровно то, что показывает поле. Поэтому
+            // MiniMessage-дорога проверяется целиком: включаем формат НАСТОЯЩИМ кликом по
+            // переключателю, читаем поле, жмём «Копировать» и сверяем буфер с тегом. «нажал
+            // MiniMessage — получил строку кодов» это тот же класс бага, что и «скопировано»
+            // без копирования. Доказательство то же: след нативной записи, execCommand или
+            // выполненный промис clipboard.
+            report.gradMmCopy = await Eval(core, @"(function(){
+              var b=document.querySelector('.grad .gfmtbtn[data-fmt=mini]');if(b)b.click();
+              var want=(document.querySelector('.grad .gout')||{}).value||'';
+              var c=RuinApp.gradient('copy');
+              return {want:want,format:c.format,out:c.out,proof:c.proof,copied:c.copied,mm:c.mm};})()");
             await Task.Delay(300);
-            string miniWant = Str(report.gradMini, "mini") ?? "";
-            report.gradMiniClip = await Eval(core, "window.__GRADCLIP||{none:1}");
-            report.gradMiniClipHost = new { err = Clip.Err, chars = Clip.Text.Length, want = miniWant.Length };
-            bool miniProof = Str(report.gradMiniCopy, "proof") switch
+            string mmWant = Str(report.gradMmCopy, "want") ?? "";
+            report.gradMmClip = await Eval(core, "window.__GRADCLIP||{none:1}");
+            report.gradMmClipHost = new { err = Clip.Err, chars = Clip.Text.Length, want = mmWant.Length };
+            bool mmProof = Str(report.gradMmCopy, "proof") switch
             {
-                "host" => Clip.Err.Length == 0 && Clip.Text == miniWant && Clip.Text.Length > 0,
-                "execCommand" => Truthy(report.gradMiniCopy, "copied"),
-                "clipboard" => Truthy(report.gradMiniClip, "ok") && Num(report.gradMiniClip, "n") == miniWant.Length,
+                "host" => Clip.Err.Length == 0 && Clip.Text == mmWant && Clip.Text.Length > 0,
+                "execCommand" => Truthy(report.gradMmCopy, "copied"),
+                "clipboard" => Truthy(report.gradMmClip, "ok") && Num(report.gradMmClip, "n") == mmWant.Length,
                 _ => false,
             };
-            if (!miniProof) bad.Add("копирование MiniMessage не подтверждено: " + Snip(report.gradMiniCopy) + " / " + Snip(report.gradMiniClipHost) + " / " + Snip(report.gradMiniClip));
+            if (!mmProof) bad.Add("копирование MiniMessage не подтверждено: " + Snip(report.gradMmCopy) + " / " + Snip(report.gradMmClipHost) + " / " + Snip(report.gradMmClip));
+            if (mmWant != "<gradient:#54DAF4:#545EB6>Feather Hub</gradient>")
+                bad.Add("в MiniMessage-формате поле показало не тег: " + Snip(report.gradMmCopy));
+
+            // Обратный клик к посимвольному формату — он нужен всем проверкам ниже.
+            await Eval(core, @"(function(){var h=document.querySelector('.grad .gfmtbtn[data-fmt=hex]');if(h)h.click();return (RuinApp.gradient(null).format);})()");
 
             // Битый цвет обязан быть виден, а не молча подменён чёрным.
             report.gradBad = await Eval(core, "RuinApp.gradient({a:'не цвет'})");
             if (Truthy(report.gradBad, "ok") || string.IsNullOrEmpty(Str(report.gradBad, "error")))
                 bad.Add("битый цвет не назван ошибкой: " + Snip(report.gradBad));
             if (!string.IsNullOrEmpty(Str(report.gradBad, "out")) || !string.IsNullOrEmpty(Str(report.gradBad, "alt")) ||
-                !string.IsNullOrEmpty(Str(report.gradBad, "mini")))
+                !string.IsNullOrEmpty(Str(report.gradBad, "mm")))
                 bad.Add("при битом цвете поля вывода не пусты: " + Snip(report.gradBad));
 
             // rev8: несколько опорных цветов. Проверяем настоящей кнопкой, а не только счётчиком:
@@ -2137,31 +2211,37 @@ namespace RuinDE
             await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6'],text:'Feather Hub'})");
             report.gradAdd = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
               var b=g.querySelector('.gadd');if(!b)return {noadd:1};b.click();b.click();var r=RuinApp.gradient(null);
-              return {n:r.count,fields:g.querySelectorAll('.hexin').length,picks:g.querySelectorAll('input[type=color]').length,
-                      dels:g.querySelectorAll('.gdel:not([hidden])').length,ok:r.ok,chars:r.out.length,alt:r.alt.length,
-                      mini:r.mini,mm:(String(r.mini).match(/#[0-9a-f]{6}/g)||[]).join(','),st:(r.stops||[]).join(','),
+              return {n:r.count,fmt:r.format,fields:g.querySelectorAll('.hexin').length,picks:g.querySelectorAll('input[type=color]').length,
+                      dels:g.querySelectorAll('.gdel:not([hidden])').length,ok:r.ok,chars:r.hex.length,alt:r.alt.length,
+                      mm:(String(r.mm).match(/#[0-9a-fA-F]{6}/g)||[]).join(','),
+                      st:(r.stops||[]).map(function(c){return String(c).toUpperCase();}).join(','),
                       first:r.first,last:r.last};})()");
             if (Num(report.gradAdd, "n") != 4) bad.Add("кнопка «Добавить Цвета» не добавила цвета: " + Snip(report.gradAdd));
             if (Num(report.gradAdd, "fields") != 4 || Num(report.gradAdd, "picks") != 4)
                 bad.Add("новых полей цвета в DOM нет: " + Snip(report.gradAdd));
             if (Num(report.gradAdd, "dels") != 4) bad.Add("лишние цвета нельзя убрать крестиком: " + Snip(report.gradAdd));
             if (!Truthy(report.gradAdd, "ok")) bad.Add("движок забраковал несколько цветов: " + Snip(report.gradAdd));
+            // Длина в 8 символов на знак относится к посимвольному &#RRGGBB, поэтому фиксируем, что
+            // проверка идёт именно в этом формате: в mini на знаке кода нет вовсе.
+            if (Str(report.gradAdd, "fmt") != "hex") bad.Add("многоцветная проверка пошла не в &#RRGGBB: " + Snip(report.gradAdd));
             if (Num(report.gradAdd, "chars") != 11 * 8 + 11) bad.Add("при нескольких цветах съехала длина вывода: " + Snip(report.gradAdd));
             if (Num(report.gradAdd, "alt") != 11 * 14) bad.Add("второй формат при нескольких цветах не 14 на знак: " + Snip(report.gradAdd));
             if (Str(report.gradAdd, "first") != "#54daf4" || Str(report.gradAdd, "last") != "#f4a83d")
                 bad.Add("концы многоцветного градиента не равны первому и последнему опорному: " + Snip(report.gradAdd));
             // Тег MiniMessage интерполирует сам, поэтому в нём обязаны лежать ВСЕ опорные цвета
             // по порядку: потерянный третий дал бы на сервере другой градиент, чем на экране.
+            // В теге hex заглавные (как в code()), опорные цвета человек печатает строчными —
+            // сравниваем в одном регистре, иначе проверка падала бы на регистре, а не на сути.
             if (Str(report.gradAdd, "mm") != Str(report.gradAdd, "st"))
                 bad.Add("в MiniMessage-теге не тот список цветов: " + Snip(report.gradAdd));
-            if (Str(report.gradAdd, "mm") != "#54daf4,#545eb6,#f45d9e,#f4a83d")
+            if (Str(report.gradAdd, "mm") != "#54DAF4,#545EB6,#F45D9E,#F4A83D")
                 bad.Add("кнопка «Добавить Цвета» не попала в MiniMessage-тег: " + Snip(report.gradAdd));
 
             // Крестик в строке — обратная операция: цвет и поле должны исчезнуть.
             report.gradDel = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
               var d=g.querySelector('.gdel:not([hidden])');if(!d)return {nodes:1};d.click();var r=RuinApp.gradient(null);
               return {n:r.count,fields:g.querySelectorAll('.hexin').length,ok:r.ok,
-                      mm:(String(r.mini).match(/#[0-9a-f]{6}/g)||[]).length,st:(r.stops||[]).length};})()");
+                      mm:(String(r.mm).match(/#[0-9a-fA-F]{6}/g)||[]).length,st:(r.stops||[]).length};})()");
             if (Num(report.gradDel, "n") != 3 || Num(report.gradDel, "fields") != 3)
                 bad.Add("крестик не убрал цвет: " + Snip(report.gradDel));
             if (!Truthy(report.gradDel, "ok")) bad.Add("после удаления цвета вывод забракован: " + Snip(report.gradDel));

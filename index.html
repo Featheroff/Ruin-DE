@@ -742,6 +742,13 @@
   .grad input.hexin.bad { border-color: var(--bad); color: var(--bad); }
   .grad .gbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 10px; }
   .grad .gcheck { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: calc(var(--uifs) - 2px); cursor: pointer; }
+  /* Переключатель формата (rev9, PR #1): две кнопки одним блоком, выбранная подсвечена. */
+  .grad .gcheck.off { opacity: .55; cursor: default; }
+  .grad .gsel { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--inset); flex: 0 0 auto; }
+  .grad .gfmtbtn { border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: calc(var(--uifs) - 2px); line-height: 1.2; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+  .grad .gfmtbtn:last-child { border-right: 0; }
+  .grad .gfmtbtn:hover { color: var(--text); }
+  .grad .gfmtbtn.on { background: var(--elev); color: var(--text); font-weight: 600; }
   .grad .gmeta { margin-left: auto; color: var(--faint); font-family: var(--mono); font-size: calc(var(--uifs) - 3px); }
   .grad textarea { box-sizing: border-box; display: block; width: 100%; color: var(--text); background: var(--inset); border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; font-family: var(--mono); resize: vertical; }
   .grad .gtext { font-size: calc(var(--uifs) + 2px); }
