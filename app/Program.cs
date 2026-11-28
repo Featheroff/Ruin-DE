@@ -834,6 +834,12 @@ namespace RuinDE
                     if (!string.IsNullOrEmpty(opt.Shots)) await SelfTest.Shots(core, _form, opt.Shots, SelfTestProjDir, report);
                     else await SelfTest.Ui(core, report, AutoSaveDir, opt.ProjBuild);
 
+                    // Прогон по ширинам — ПОСЛЕ Ui: она в конце пишет свой список проблем целиком
+                    // (report.uiProblems = bad), и всё, добавленное раньше, просто стиралось.
+                    // Жалоба тестировщика — «наезд кнопок, даже на весь экран», а Ui мерит одну ширину.
+                    Step(steps, "sweep");
+                    await SelfTest.Sweep(core, _form, report);
+
                     Step(steps, "close");
                     report.closed = await SelfTest.Eval(core,
                         "(function(){var ok=RuinApp.close(true);return {ok:ok,entries:RuinApp.info().entries,tree:document.querySelectorAll('#tree .node').length};})()");
@@ -1641,6 +1647,7 @@ namespace RuinDE
             public object homeBtn { get; set; }
             public object layoutRows { get; set; }
             public object layoutGrad { get; set; }
+            public object layoutSweep { get; set; }
             public object classJar { get; set; }
             public object cursor { get; set; }
             public object settings { get; set; }
@@ -1984,8 +1991,11 @@ namespace RuinDE
             if (!Truthy(report.ide, "logo")) bad.Add("иконка приложения не подключена к интерфейсу");
 
             // Геометрия: док тонкой плашкой, две карточки в ряд, редактор не сжат, pills и статус-бар видны.
+            // Верх 108, а не 70: в очень узком окне док переносится в две строки — это честный
+            // отступ вместо «кнопки наезжают». То, что ни один блок не вылез за край и не наехал,
+            // отдельно меряет Sweep ниже на четырёх ширинах.
             report.ideLayout = await Eval(core, "(function(){var g=RuinApp.ui().geo;return {dock:g.dock[1],side:g.side[0],stage:g.stage[0],strip:g.strip[1],paneW:g.pane[0],paneH:g.pane[1],foot:g.foot[1]};})()");
-            if (!(Num(report.ideLayout, "dock") >= 40 && Num(report.ideLayout, "dock") <= 70)) bad.Add("док не той высоты: " + Snip(report.ideLayout));
+            if (!(Num(report.ideLayout, "dock") >= 40 && Num(report.ideLayout, "dock") <= 108)) bad.Add("док не той высоты: " + Snip(report.ideLayout));
             if (Num(report.ideLayout, "side") < 200) bad.Add("эксплорер уже 200 px: " + Snip(report.ideLayout));
             if (Num(report.ideLayout, "stage") < 400) bad.Add("карточка редактора уже 400 px: " + Snip(report.ideLayout));
             if (Num(report.ideLayout, "strip") < 24) bad.Add("строка pills файлов не отрисовалась: " + Snip(report.ideLayout));
@@ -2340,6 +2350,63 @@ namespace RuinDE
                     res.Add(it.ValueKind == JsonValueKind.String ? it.GetString() : it.GetRawText());
             }
             return res;
+        }
+
+        /// <summary>
+        /// Вёрстка рядами при разной ширине окна. Жалоба тестировщика — «наезд кнопок,
+        /// даже когда окно развёрнуто», а одиночный замер видит один размер. Здесь тот же
+        /// RuinApp.layout(), что и в основном шаге, но на четырёх ширинах: Problems пишутся
+        /// с пометкой "@NNNpx", чтобы было видно, на каком именно размере ряд рассыпался.
+        /// Размер и оболочка возвращаются как были — шаги после прогона не должны их заметить.
+        /// </summary>
+        public static async Task Sweep(CoreWebView2 core, Form form, Report rep)
+        {
+            rep.uiProblems ??= new List<string>();
+            var cp = form.ClientSize;
+            var wasShell = Str(await Eval(core, "(function(){return {s:RuinApp.shell().shell};})()"), "s");
+            // Меряем одну и ту же раскладку: Ui оставляет после себя «Проект», а там другой набор
+            // рядов, и его проблемы смешались бы с декомпилятором. Градиент — вторая оболочка дока,
+            // у него свои ряды (.grad .gbar, .grad .gcolor), их в «de» не измерить: скрытые блоки
+            // не дают прямоугольников. Поэтому прогоняем обе оболочки.
+            // Плотность берём из того же переключателя, что и настройки: «Просторная» даёт --pad 1.22
+            // и шрифт 15px, т. е. тот же ряд на ~20% шире. Именно на этом ловили «наезд кнопок»,
+            // когда окно развёрнуто, но интерфейс крупный.
+            var seen = new List<object>();
+            foreach (var shell in new[] { "de", "grad" })
+            {
+                await Eval(core, "RuinApp.shell('" + shell + "')");
+                foreach (var dens in new[] { "normal", "roomy" })
+                {
+                    await Eval(core, "document.documentElement.setAttribute('data-density','" + dens + "')");
+                    foreach (int w in new[] { 1900, 1400, 1050 })
+                    {
+                        try { form.ClientSize = new System.Drawing.Size(w, Math.Max(620, cp.Height)); } catch { }
+                        for (int pump = 0; pump < 3; pump++) { Application.DoEvents(); await Task.Delay(70); }
+                        var r = await Eval(core, @"(function(){var l=RuinApp.layout();var d=l.rows.filter(function(x){return x.sel==='.dock';})[0];
+                          return {vw:l.vw,clash:l.clash,spill:l.spill,roll:l.roll,dockLines:d?d.lines:0,dockH:d?d.h:0,
+                          rows:l.rows.map(function(x){return x.sel+':'+x.w+'x'+x.h+(x.lines>1?('/'+x.lines+'стр'):'');}).join(' ')};})()");
+                        int vw = (int)Math.Round(Num(r, "vw"));
+                        int dockLines = (int)Math.Round(Num(r, "dockLines"));
+                        var clash = Arr(r, "clash");
+                        var spill = Arr(r, "spill");
+                        // roll — это полосы со своей прокруткой (.tabs): контент не потерян, до него
+                        // доезжают скроллом, поэтому в проблемы не пишем, но в отчёте оставляем видно.
+                        seen.Add(new { shell, dens, client = w, css = vw, clash = clash.Count, spill = spill.Count, roll = Arr(r, "roll").Count, dock = dockLines, lines = (int)Math.Round(Num(r, "dockH")), rows = Str(r, "rows") });
+                        foreach (var c in clash) rep.uiProblems.Add("вёрстка " + shell + "/" + dens + " @" + vw + "px: " + c);
+                        foreach (var s in spill) rep.uiProblems.Add("вёрстка " + shell + "/" + dens + " @" + vw + "px: " + s);
+                        // Главное по его жалобе: в развёрнутом окне (1900 px клиент при dpr 1.5 = 1267 CSS)
+                        // док обязан остаться одной строкой. В тесном окне перенос разрешён — это лучше,
+                        // чем обрезанные кнопки, но шапка IDE от этого растёт, поэтому порог проверяем.
+                        if (w >= 1900 && shell == "de" && dockLines > 1)
+                            rep.uiProblems.Add("док в развёрнутом окне лёг в " + dockLines + " строки (" + dens + ")");
+                    }
+                }
+                await Eval(core, "document.documentElement.setAttribute('data-density','normal')");
+            }
+            if (!string.IsNullOrEmpty(wasShell)) await Eval(core, "RuinApp.shell('" + wasShell + "')");
+            try { form.ClientSize = cp; } catch { }
+            for (int pump = 0; pump < 2; pump++) { Application.DoEvents(); await Task.Delay(60); }
+            rep.layoutSweep = seen;
         }
 
         /// <summary>Вложенный объект отчёта страницы — чтобы читать gap:{px:0}.</summary>

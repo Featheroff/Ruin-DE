@@ -207,7 +207,10 @@
     }
     applyCursor();
     var tn = $("themeName");
-    if (tn) tn.textContent = "тема: " + themeName() + (pick && pick.css ? " · акцент " + pick.name : "");
+    // Подпись в футере короткая: панель 230–270px, а «Ruin DE · тема: obsidian · акцент Мята»
+    // в неё не влезало и выползало за край. «Ruin DE ·» уже стоит до <b>, поэтому слово
+    // «тема:» лишнее — остаётся имя темы и, если акцент свой, его название.
+    if (tn) tn.textContent = themeName() + (pick && pick.css ? " · " + pick.name : "");
     updateZoomChips();
     markChips();
   }
@@ -3287,7 +3290,12 @@
     var left = br.left + (parseFloat(cs.paddingLeft) || 0);
     var right = br.right - (parseFloat(cs.paddingRight) || 0);
     var o = { sel: sel, w: Math.round(br.width), h: Math.round(br.height), gap: cs.columnGap || "", clip: cs.overflowX, kids: [] };
-    var prev = null;
+    // Полоса с overflow-x:auto|scroll, у которой есть чем прокручиваться, — не дефект: контент
+    // не потерян, до него есть доступ скроллом. Такие выносы помечаем отдельно, иначе тест
+    // требовал бы влезать в .tabs (там три вкладки) и ломал бы задуманную прокрутку.
+    // overflow:hidden под это правило НЕ подходит: то, что обрезано без прокрутки, — потеря.
+    o.scroll = /auto|scroll/.test(cs.overflowX) && box.scrollWidth > box.clientWidth + 1 ? 1 : 0;
+    var prev = null, tops = [];
     for (var i = 0; i < box.children.length; i++) {
       var k = box.children[i], kc = getComputedStyle(k);
       if (kc.display === "none" || kc.visibility === "hidden") continue;
@@ -3295,15 +3303,33 @@
       if (!kr.width && !kr.height) continue;
       var e = { n: layoutName(k), x: Math.round(kr.left - br.left), w: Math.round(kr.width) };
       var past = Math.max(0, kr.right - right) + Math.max(0, left - kr.left);
-      if (past > 1) e.past = Math.round(past);
-      if (prev) {
-        var over = prev.right - kr.left;
+      if (past > 1) { if (o.scroll) e.roll = Math.round(past); else e.past = Math.round(past); }
+      // «Та же линия» — это когда блоки перекрываются по вертикали больше, чем на половину
+      // меньшего из них. По top считать нельзя: ряд с align-items:center ставит кнопку 26px
+      // и кнопку 32px на разные top, оставаясь одной линией. Ряды с flex-wrap (.chips) иначе
+      // ругались сами на себя: чип второй строки «наезжал» на последний чип первой.
+      // Нулевой по высоте ребёнок (разделитель, прогресс-полоса) перекрыть никого не может:
+      // для него сравниваем центры, иначе status-бар из строк 5px и 17px считался двухстрочным.
+      var line = -1;
+      for (var t = 0; t < tops.length; t++) {
+        var o2 = tops[t];
+        var hm = Math.min(o2.r.height, kr.height);
+        var ov = Math.min(o2.r.bottom, kr.bottom) - Math.max(o2.r.top, kr.top);
+        var centerGap = Math.abs((o2.r.top + o2.r.height / 2) - (kr.top + kr.height / 2));
+        if (hm >= 4 ? ov > hm * 0.5 : centerGap <= Math.max(o2.r.height, kr.height) / 2 + 2) { line = t; break; }
+      }
+      if (line < 0) { line = tops.length; tops.push({ r: kr }); }
+      e.line = line;
+      var sameLine = prev && prev.line === line;
+      if (sameLine) {
+        var over = prev.rect.right - kr.left;
         if (over > 1) e.clash = Math.round(over);
         else if (over > -1 && parseFloat(o.gap) > 0) e.touch = 1;
       }
-      prev = kr;
+      prev = { rect: kr, line: line };
       o.kids.push(e);
     }
+    o.lines = tops.length;
     return o;
   }
 
@@ -3333,21 +3359,22 @@
   }
 
   function layoutReport() {
-    var rows = [], spill = [], clash = [], touch = [];
+    var rows = [], spill = [], clash = [], touch = [], roll = [];
     for (var i = 0; i < LAYOUT_ROWS.length; i++) {
       var o = layoutRow(LAYOUT_ROWS[i]);
       if (!o) continue;
-      rows.push({ sel: o.sel, w: o.w, h: o.h, gap: o.gap, kids: o.kids.length });
+      rows.push({ sel: o.sel, w: o.w, h: o.h, gap: o.gap, kids: o.kids.length, lines: o.lines, scroll: o.scroll });
       for (var j = 0; j < o.kids.length; j++) {
         var k = o.kids[j];
         if (k.past) spill.push(o.sel + " › " + k.n + " на " + k.past + "px за краем ряда");
+        if (k.roll) roll.push(o.sel + " › " + k.n + " под скроллом (" + k.roll + "px)");
         if (k.clash) clash.push(o.sel + " › " + k.n + " наезжает на соседа на " + k.clash + "px");
         if (k.touch) touch.push(o.sel + " › " + k.n);
       }
     }
     return {
       vw: window.innerWidth, vh: window.innerHeight, dpr: window.devicePixelRatio || 1,
-      gap: gapProbe(), fontPx: fontProbe(), rows: rows, spill: spill, clash: clash, touch: touch,
+      gap: gapProbe(), fontPx: fontProbe(), rows: rows, spill: spill, clash: clash, touch: touch, roll: roll,
     };
   }
 
