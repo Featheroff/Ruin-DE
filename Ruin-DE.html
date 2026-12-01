@@ -1446,7 +1446,7 @@
   <span class="zoom">Код:<button class="z" id="codeMinus" title="Код мельче" aria-label="Код мельче">&#8722;</button><b id="codeVal">12.5px</b><button class="z" id="codePlus" title="Код крупнее" aria-label="Код крупнее">+</button></span>
   <span class="zoom">UI:<button class="z" id="uiMinus" title="Интерфейс мельче" aria-label="Интерфейс мельче">&#8722;</button><b id="uiVal">100%</b><button class="z" id="uiPlus" title="Интерфейс крупнее" aria-label="Интерфейс крупнее">+</button></span>
   <span>движок <b id="ver"></b></span>
-  <a href="https://t.me/RuinStudio" target="_blank" rel="noreferrer" title="Канал Ruin Studio">t.me/RuinStudio</a>
+  <a href="https://t.me/feather_official" target="_blank" rel="noreferrer" title="Канал @feather_official">t.me/feather_official</a>
   <span>автор <b>@feather_off</b></span>
 </footer>
 <input type="checkbox" id="btnEdit" hidden>
@@ -3678,7 +3678,7 @@
     author: "@feather_off [ #Heaven // Сергей# ]",
     description: "Опишите одной строкой, что делает этот плагин.",
     color: "7DD3FC",
-    channel: "https://t.me/RuinStudio",
+    channel: "https://t.me/feather_official",
     tests: true,
     scripts: true,
   };
@@ -8173,7 +8173,7 @@
         "Открыть можно и отдельный .class — если файл не архив, он разберётся один.",
         "Очень большой архив читается не мгновенно: полоса под шапкой показывает ход работы.",
         "«Проверить» на выбранном файле покажет, что именно движок не смог разобрать.",
-        "Если дерево всё же пустое — пришлите файл в t.me/RuinStudio: свой движок чинят по живому образцу.",
+        "Если дерево всё же пустое — пришлите файл в t.me/feather_official: свой движок чинят по живому образцу.",
       ],
       acts: [{ label: "Выбрать другой файл", op: "open" }],
     },
@@ -10348,14 +10348,14 @@
     pane.appendChild(c);
   }
 
-  var TG_URL = "https://t.me/RuinStudio";
+  var TG_URL = "https://t.me/feather_official";
   var TG_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.78 18.65l.28-4.18 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 12.1 3.6 10.75c-1.1-.35-1.13-1.1.23-1.62l15.14-5.83c.97-.35 1.86.23 1.51 1.68l-2.51 11.75c-.25 1.17-.97 1.45-1.98.99l-5.48-4.05-2.63 2.55c-.3.3-.55.55-1.1.55z"/></svg>';
 
   function tgLink(cls) {
     var a = el("a", cls);
     a.href = TG_URL; a.target = "_blank"; a.rel = "noreferrer";
-    a.title = "Канал Ruin Studio — открывается в браузере";
-    a.innerHTML = TG_SVG + "<span>t.me/RuinStudio</span>";
+    a.title = "Канал @feather_official — открывается в браузере";
+    a.innerHTML = TG_SVG + "<span>t.me/feather_official</span>";
     return a;
   }
 

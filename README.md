@@ -77,4 +77,4 @@ sudo apt install -y libwebkit2gtk-4.1-0 libnotify4   # Ubuntu / Debian
 
 Бета. Плагины для разбора открывай свои или те, на которые есть права — инструмент читает файлы локально и ничего никуда не отправляет, кроме одного запроса к списку релизов при проверке обновлений.
 
-Автор: **@feather_off** · канал: [t.me/RuinStudio](https://t.me/RuinStudio)
+Автор: **@feather_off** · канал: [t.me/feather_official](https://t.me/feather_official)

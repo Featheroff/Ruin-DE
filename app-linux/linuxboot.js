@@ -163,7 +163,7 @@
   listen();
 
   // Ссылки (канал, документация) — в системный браузер. У Photino нет события навигации,
-  // поэтому перехватываем клики сами: иначе t.me/RuinStudio уводил бы приложение со страницы.
+  // поэтому перехватываем клики сами: иначе t.me/feather_official уводил бы приложение со страницы.
   window.addEventListener("click", function (e) {
     try {
       var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;

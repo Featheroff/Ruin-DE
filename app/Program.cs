@@ -2065,7 +2065,7 @@ namespace RuinDE
             {
                 bad.Add("главный экран пустой: " + Snip(report.home));
             }
-            if (Str(report.home, "tg") != "https://t.me/RuinStudio") bad.Add("нет ссылки на t.me/RuinStudio");
+            if (Str(report.home, "tg") != "https://t.me/feather_official") bad.Add("нет ссылки на t.me/feather_official");
             if (Str(report.home, "author") != "@feather_off") bad.Add("не указан автор");
             await Eval(core, "RuinApp.goHome(false)");
             report.leftHome = await Eval(core, "RuinApp.homeInfo()");

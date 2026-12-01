@@ -157,7 +157,7 @@
     author: "@feather_off [ #Heaven // Сергей# ]",
     description: "Опишите одной строкой, что делает этот плагин.",
     color: "7DD3FC",
-    channel: "https://t.me/RuinStudio",
+    channel: "https://t.me/feather_official",
     tests: true,
     scripts: true,
   };

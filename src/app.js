@@ -1982,14 +1982,14 @@
     pane.appendChild(c);
   }
 
-  var TG_URL = "https://t.me/RuinStudio";
+  var TG_URL = "https://t.me/feather_official";
   var TG_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.78 18.65l.28-4.18 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 12.1 3.6 10.75c-1.1-.35-1.13-1.1.23-1.62l15.14-5.83c.97-.35 1.86.23 1.51 1.68l-2.51 11.75c-.25 1.17-.97 1.45-1.98.99l-5.48-4.05-2.63 2.55c-.3.3-.55.55-1.1.55z"/></svg>';
 
   function tgLink(cls) {
     var a = el("a", cls);
     a.href = TG_URL; a.target = "_blank"; a.rel = "noreferrer";
-    a.title = "Канал Ruin Studio — открывается в браузере";
-    a.innerHTML = TG_SVG + "<span>t.me/RuinStudio</span>";
+    a.title = "Канал @feather_official — открывается в браузере";
+    a.innerHTML = TG_SVG + "<span>t.me/feather_official</span>";
     return a;
   }
 
