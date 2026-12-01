@@ -6,6 +6,8 @@ dist-linux/
 dist-portable/
 dist-test/
 out/
+# собранный установщик — в релизе он лежит ассетом, а не в истории git
+installer/*.exe
 
 # локальные мелочи
 .vs/

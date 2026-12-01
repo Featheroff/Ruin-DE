@@ -86,7 +86,7 @@
     kill: function (key) { return ask('proc', { op: 'kill', key: String(key) }, null, 10000); },
     update: function (op, args, timeoutMs) {
       var a = args || {};
-      return ask('upd', { op: op, repo: String(a.repo || '') }, null, timeoutMs === 0 ? 0 : (timeoutMs || 45000));
+      return ask('upd', { op: op, repo: String(a.repo || ''), a: a }, null, timeoutMs === 0 ? 0 : (timeoutMs || 45000));
     },
     open: function (url) { return send({ t: 'open', u: String(url) }); },
     on: function (fn) {

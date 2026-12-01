@@ -1,5 +1,5 @@
 /*
- * build.js — собирает Ruin-DE.html: index.html + пять скриптов + картинки иконки в один файл.
+ * build.js — собирает Ruin-DE.html: index.html + девять скриптов + картинки иконки в один файл.
  * Назначение: приложение можно просто открыть двойным кликом, без сервера и без node_modules.
  * Запуск: node build.js  (перед сборкой иконки — powershell -File app\make-icon.ps1)
  */
@@ -9,7 +9,7 @@ const path = require("path");
 
 const root = __dirname;
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
-const scripts = ["src/engine.js", "src/decompile.js", "src/project.js", "src/gradient.js", "src/app.js"];
+const scripts = ["src/engine.js", "src/decompile.js", "src/project.js", "src/gradient.js", "src/audit.js", "src/quality.js", "src/cursor.js", "src/helper.js", "src/app.js"];
 // Картинки, которые в index.html пишутся как url(app/файл) и ссылкой на файл: в сборке становятся data: URI.
 const assets = [
   { rel: "app/logo-mark.png", mime: "image/png" },

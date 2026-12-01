@@ -30,10 +30,28 @@
  * панелей, окна настроек, тосты и статус живут одной шкалой 120/200/260 мс (prefers-reduced-motion
  * отключает всё). Плюс док больше не переносится в две строки на полном экране: подписи
  * второстепенных кнопок уходят, когда ряд шире окна, а не когда окно стало узким.
- * Версия 1.2.0 rev Alpha: содержимое то же, что было в 0.1.1 rev10, — сменился только
- * счётчик. Ядро теперь 1.2.0, а ревизия пишется стадией (Alpha → Beta → …), а не числом:
- * канал обновлений считает именную ревизию младше числовой, поэтому тег v1.2.0 без стадии
- * будет предложен как обновление.
+ * Версия 0.2.1 rev Alpha: содержимое то же, что было в 0.1.1 rev10, — сменился только
+ * счётчик. Ревизия пишется стадией (Alpha → Beta → Ready), а не числом, и перед публикацией
+ * ядро стало 0.2.1: на GitHub живёт 0.1.1, поэтому 0.2.1 — следующая ступень, а не 1.2.0.
+ * Стадия ready для канала обновлений равна нулю, то есть «0.2.1 rev Ready» и тег v0.2.1 —
+ * одна и та же сборка.
+ * Версия 0.2.1 rev Beta: канал обновлений стал честным — история релизов с выбором версии и
+ * откатом на оставшийся .old, докачка оборванной загрузки по Range, сверка контрольной суммы (digest
+ * из GitHub, рядом лежащий .sha256 или явная плашка «сумму не проверяли»), кэш проверки на
+ * сутки с ETag и человеческие тексты ошибок GitHub. После подмены приложение встречает
+ * надписью «обновлено с X на Y» и предложением откатиться.
+ * Версия 0.2.1 rev Ready: две вещи для того, кто открыл программу впервые. В настройках на
+ * странице «Курсор» появился «свой» курсор — картинка с диска, которую страница вписывает
+ * в 96 px, хранит data URL в настройках и рисует с остриём, которое ставит кликом по превью.
+ * И помощник (F1): офлайн-база тем с поиском, советами про текущее состояние и кнопками,
+ * которые ведут туда же, куда человек дошёл бы мышкой. Ни нейросети, ни сети — правила и
+ * тексты лежат в src/helper.js, и их проверяет тест. Третье — вкладка «Качество» рядом с
+ * «Аудитом» (Alt+Q): разбор jar по девяти категориям и 68 правилам — с профилем счёта,
+ * радаром по категориям и таблицей сравнения нескольких архивов, где каждая находка —
+ * это класс, метод и ссылка, а не «оценка автора». Четвёртое — «Шаблоны» внизу «Градиента»:
+ * 91 пресет из галереи RGBirdflop на birdflop.com (страница /resources/rgb/presets разобрана
+ * 01.12.2026) с поиском по имени, группами и позициями опорных цветов, поэтому «Portal»
+ * приходит резкой границей на 49/51%, а не размазывается по равным отрезкам.
  */
 (function (root) {
   "use strict";
@@ -49,6 +67,7 @@
     edit: false,                // правка прямо в редакторе источника
     home: true,                 // главный экран вместо декомпиляции
     wantCmp: false,             // «сравнить» с главной: после первого архива сам попросим второй
+    wantAudit: false,           // «проверка на вредоносный код» с главной: открыть файл и сразу строить паспорт
     open: [],                   // вкладки: имена открытых записей, по порядку открытия
     bottom: false,              // ящик под редактором развёрнут (класс/строки/связи/правки/diff)
     split: false,               // байткод правой колонкой рядом с исходником
@@ -109,10 +128,19 @@
   var DEFAULTS = {
     theme: "obsidian", accent: "auto", uifs: 14, fs: 12.5, density: "normal", wrap: false,
     cursor: "sys", cursorColor: "auto", cursorSize: 110,
+    // rev Ready: «свой» курсор. Картинка хранится data: URL (уже вписанная в 96 px), остриё —
+    // долями 0…1 от размера: тогда центр остаётся центром при любом ползунке «Размер».
+    // Тип полей важен: loadCfg копирует значение, только если typeof совпал с DEFAULTS.
+    cursorImg: "", cursorHotX: 0, cursorHotY: 0,
     editDefault: false, confirmClose: true, gutter: true, migratedRev4: false,
-    autoUpdate: true, updateRepo: "",
+    autoUpdate: true, updateRepo: "", updateBeta: false, updateEvery: 24,
     // grad: состояние вкладки «Градиент» — два цвета и текст, чтобы открыть и продолжить.
     grad: null,
+    // audit: глубина разбора вложенных jar и режим поиска на вкладке «Аудит».
+    audit: null,
+    // qual: режим разбора на качество — профиль и выключенные категории, чтобы
+    // балл на экране был тем же, что человек настроил в прошлый раз.
+    qual: null,
   };
   var CFG = JSON.parse(JSON.stringify(DEFAULTS));
 
@@ -141,7 +169,12 @@
     { id: "big", name: "крупный", hint: "хорошо видно" },
     { id: "ring", name: "кольцо", hint: "точка в центре" },
     { id: "cross", name: "перекрёстие", hint: "для точного выделения" },
+    { id: "img", name: "свой", hint: "картинка с диска" },
   ];
+  // Две быстрые привязки для «своего» курсора. Имена обязаны совпадать с ANCHORS у
+  // RuinCursor — это проверяет test/cursor.test.cjs, иначе подпись в окне врала бы
+  // про точку, которая рисуется в другом месте.
+  var CUR_HOT = [{ id: "tl", name: "верх-лево" }, { id: "cc", name: "центр" }];
   var CURSOR_COLORS = [
     { id: "auto", css: null, name: "как текст" },
     { id: "black", css: "#111418", name: "чёрный" },
@@ -174,6 +207,14 @@
     }
     // rev7: состояние вкладки «Градиент» принимается только своей формы.
     if (!CFG.grad || typeof CFG.grad !== "object") CFG.grad = null;
+    // rev Ready: режим разбора на качество — тоже только своя форма; qLoadCfg() сам
+    // сведёт чужой профиль к «обычному» и выбросит пустой список категорий.
+    if (!CFG.qual || typeof CFG.qual !== "object") CFG.qual = null;
+    // rev Ready: картинка своего курсора — только свой data URL и только влезающий в настройки;
+    // остриё — доли, иначе после чужих правок в settings.json курсор уехал бы за край.
+    var C = root.RuinCursor;
+    if (typeof CFG.cursorImg !== "string" || (C && (CFG.cursorImg.indexOf("data:image/") !== 0 || CFG.cursorImg.length > C.MAX_LEN))) CFG.cursorImg = "";
+    if (C) { CFG.cursorHotX = C.clampFrac(CFG.cursorHotX); CFG.cursorHotY = C.clampFrac(CFG.cursorHotY); }
     // rev4: стеклянный obsidian становится темой по умолчанию — один раз, остальное как было.
     // Вернуться можно на Ctrl+T или в настройках («Темы»), выбор больше не перезапишется.
     if (!CFG.migratedRev4) { CFG.theme = "obsidian"; CFG.migratedRev4 = true; saveCfg(); }
@@ -278,17 +319,527 @@
     var fill = CFG.cursorColor === "accent" ? (hexOf(cssVar("--accent")) || "#2563eb")
       : CFG.cursorColor === "auto" ? (hexOf(cssVar("--text")) || "#1f2733")
         : (hexOf(CFG.cursorColor) || "#111418");
-    var img = cursorImage(CFG.cursor, Math.max(.8, Math.min(2.4, CFG.cursorSize / 100)), fill);
+    var k = Math.max(.8, Math.min(2.4, CFG.cursorSize / 100));
+    var img = CFG.cursor === "img" ? cursorPicture(k) : cursorImage(CFG.cursor, k, fill);
+    // «свой» без картинки или с картинкой, которую движок не смог превратить в data URL, —
+    // не повод оставлять окно вообще без указателя: показываем тонкую стрелку и пишем причину.
+    if (!img) img = cursorImage("thin", k, fill);
     if (!img) return;
-    var v = "url(" + img.url + ") " + img.x + " " + img.y;
-    root.style.setProperty("--cur", v + ", auto");
-    root.style.setProperty("--cur-pointer", v + ", pointer");
-    root.style.setProperty("--cur-text", v + ", text");
+    var v = RC() ? RC().css(img.url, img.x, img.y, "auto") : "url(" + img.url + ") " + img.x + " " + img.y + ", auto";
+    root.style.setProperty("--cur", v);
+    root.style.setProperty("--cur-pointer", v.replace(/auto$/, "pointer"));
+    root.style.setProperty("--cur-text", v.replace(/auto$/, "text"));
     root.classList.add("ccur");
   }
 
-  /* --------------------------------------------------------- окно настроек */
+  /* ------------------------------------------------- свой курсор: картинка с диска
+   * Размеры, остриё и строка CSS живут в src/cursor.js — их проверяет тест. Здесь только
+   * DOM: прочитать выбранный файл, вписать его в 96 px, положить data: URL в настройки и
+   * не оставить окно без указателя, если картинка не загрузилась.
+   *
+   * Файл берём <input type="file">, а не через мост: так один и тот же код работает в
+   * браузере, в WebView2 и в Photino, и ничего не зависит от выбранных папок.
+   */
+  var CUR = { img: null, src: "", w: 0, h: 0, err: "", name: "", busy: false };
 
+  // Оба модуля — UMD: в exe и в собранном файле они просто лежат на window, а test/*.cjs
+  // подключает их через require. Поэтому обращаемся через root, как к RuinProject и RuinAudit.
+  function RC() { return root.RuinCursor || null; }
+  function RH() { return root.RuinHelp || null; }
+
+  function cursorCanvas(img, w, h) {
+    var c = document.createElement("canvas");
+    if (!c.getContext) return "";
+    c.width = w; c.height = h;
+    var g = c.getContext("2d");
+    if (!g) return "";
+    g.imageSmoothingEnabled = true;
+    try { g.imageSmoothingQuality = "high"; } catch (e) { }
+    try { g.drawImage(img, 0, 0, w, h); return c.toDataURL("image/png"); } catch (e) { return ""; }
+  }
+
+  // Картинка под текущий ползунок «Размер»: {url,x,y,w,h} или null — причина в CUR.err.
+  function cursorPicture(k) {
+    var C = RC();
+    CUR.err = "";
+    if (!C || !CUR.img || !CUR.src) { CUR.err = "картинка не загружена"; return null; }
+    var d = C.target(CUR.w, CUR.h, k * 100);
+    if (!d) { CUR.err = "размер картинки не читается"; return null; }
+    var url = d.w === CUR.w && d.h === CUR.h ? CUR.src : cursorCanvas(CUR.img, d.w, d.h);
+    var bad = C.check(url);
+    if (bad) { CUR.err = bad; return null; }
+    var hs = C.hotspot(CFG.cursorHotX, CFG.cursorHotY, d.w, d.h);
+    if (!hs) { CUR.err = "остриё вне картинки"; return null; }
+    return { url: url, x: hs.x, y: hs.y, w: d.w, h: d.h };
+  }
+
+  // data: URL -> живая картинка. cb(ok, что сказать): нормализует размер ДО записи в
+  // настройки, иначе в settings.json жил бы скриншот на сотни килобайт.
+  function cursorLoad(dataUrl, name, cb) {
+    var C = RC();
+    CUR.busy = true;
+    function fail(why) {
+      CUR.busy = false; CUR.img = null; CUR.src = ""; CUR.w = CUR.h = 0; CUR.err = why;
+      if (cb) cb(false, why);
+    }
+    if (!C) return fail("модуль курсора не загружен");
+    var bad = C.check(dataUrl);
+    if (bad) return fail(bad);
+    var im = new Image();
+    im.onload = function () {
+      var w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+      var f = C.fit(w, h);
+      if (!f) return fail("у картинки нет размеров");
+      var src = (f.w === w && f.h === h) ? dataUrl : cursorCanvas(im, f.w, f.h);
+      var b2 = C.check(src);
+      if (!src || b2) return fail(b2 || "картинка не перерисовывается");
+      var small = new Image();
+      small.onload = function () {
+        CUR.img = small; CUR.src = src; CUR.w = f.w; CUR.h = f.h; CUR.err = ""; CUR.busy = false;
+        CUR.name = name || "картинка";
+        CFG.cursorImg = src;
+        if (cb) cb(true, f.w + "×" + f.h + " px");
+      };
+      small.onerror = function () { fail("картинка не читается"); };
+      small.src = src;
+    };
+    im.onerror = function () { fail("файл не является картинкой"); };
+    im.src = dataUrl;
+  }
+
+  // То, что лежит в настройках с прошлого запуска: читаем асинхронно и перекрашиваем курсор,
+  // когда пришло. Пустой или чужой строкой считать canvas не будем — check() отсекает заранее.
+  function cursorRestore() {
+    if (!CFG.cursorImg) return;
+    cursorLoad(CFG.cursorImg, "свой курсор", function (ok, info) {
+      if (!ok) { CFG.cursorImg = ""; CFG.cursor = CFG.cursor === "img" ? "thin" : CFG.cursor; saveCfg(); }
+      applyCursor();
+      if (setPage === "Курсор" && !$("overlay").hidden) openSettings();
+    });
+  }
+
+  function cursorSetPic(f) {
+    if (!f) return;
+    if (RC() && !RC().accepts(f.name)) { status("подходят png, gif, bmp, webp, jpg, ico, cur", "warn"); return; }
+    if (RC() && f.size > RC().MAX_BYTES) { status("файл больше 2 МБ — возьмите картинку меньше", "warn"); return; }
+    var fr = new FileReader();
+    fr.onerror = function () { status("файл не читается", "bad"); toast("файл не читается", "bad"); };
+    fr.onload = function () {
+      cursorLoad(String(fr.result || ""), f.name, function (ok, info) {
+        if (!ok) {
+          CFG.cursorImg = "";
+          saveCfg(); applyCursor();
+          status("картинка не подошла: " + info, "warn");
+          toast("картинка не подошла: " + info, "warn");
+        } else {
+          CFG.cursor = "img";
+          saveCfg(); applyTheme();
+          status("свой курсор: " + (f.name || "") + " · " + info);
+          toast("курсор взят из файла " + (f.name || ""));
+        }
+        if (setPage === "Курсор") openSettings();
+      });
+    };
+    fr.readAsDataURL(f);
+  }
+
+  function cursorClearPic() {
+    CFG.cursorImg = ""; CUR.img = null; CUR.src = ""; CUR.w = CUR.h = 0; CUR.err = "";
+    if (CFG.cursor === "img") CFG.cursor = "thin";
+    saveCfg(); applyTheme();
+    status("свой курсор убран");
+    toast("картинка курсора удалена из настроек");
+    if (setPage === "Курсор") openSettings();
+  }
+
+  // Снимок для самопроверки: что движок видит в картинке и что реально попало в CSS.
+  function cursorInfo() {
+    var v = String(cssVar("--cur") || "");
+    var m = v.match(/\)\s*(\d+)\s+(\d+)/) || [];
+    return {
+      module: !!RC(), kind: CFG.cursor, size: CFG.cursorSize, has: !!CUR.img, busy: CUR.busy,
+      w: CUR.w, h: CUR.h, name: CUR.name, err: CUR.err,
+      hot: [CFG.cursorHotX, CFG.cursorHotY], stored: String(CFG.cursorImg || "").length,
+      anchors: RC() ? RC().ANCHORS.length : 0,
+      head: v.slice(0, 22), len: v.length, ccur: document.documentElement.classList.contains("ccur"),
+      // Остриё в строке CSS: «url(…) 13 13, auto». Без него не видно, кликабельна картинка.
+      pos: (m[1] || "") + "," + (m[2] || ""),
+    };
+  }
+
+  // Картинка, на которой проверяется дорога «файл → fit → canvas → настройки → CSS»:
+  // проводник в --selftest не открыть, поэтому такой же data URL рисуется холстом.
+  function cursorTestPic(cb) {
+    var c = document.createElement("canvas");
+    c.width = 24; c.height = 24;
+    var g = c.getContext && c.getContext("2d");
+    if (!g) { if (cb) cb(false, "canvas недоступен"); return; }
+    g.clearRect(0, 0, 24, 24);
+    g.fillStyle = "#1f2733";
+    g.beginPath();
+    g.moveTo(2, 2); g.lineTo(2, 17); g.lineTo(7, 13); g.lineTo(10, 20); g.lineTo(13, 19); g.lineTo(10, 12); g.lineTo(16, 12);
+    g.closePath();
+    g.fill();
+    cursorLoad(c.toDataURL("image/png"), "проверка", function (ok, info) {
+      if (ok) CFG.cursor = "img";
+      saveCfg(); applyTheme();
+      if (cb) cb(ok, info);
+    });
+  }
+
+  /* ------------------------------------------------- помощник (F1)
+   * Окно помощи: не чат, не ИИ и не сеть. База тем и правила над состоянием лежат в
+   * src/helper.js (их проверяет test/helper.test.cjs), здесь — только DOM. Каждая кнопка
+   * перехода ведёт туда же, куда человек дошёл бы мышкой, и ни одна не обещает действие,
+   * которого в программе нет: за этим следит и selftest, и тест.
+   */
+  var helpUI = { q: "", group: "", topic: "", ui: null };
+
+  // Что страница знает о себе прямо сейчас. Поля ровно те, на которые смотрит checklist().
+  function helpState() {
+    var info = window.RuinApp ? window.RuinApp.info() : {};
+    return {
+      host: !!bridge(), shell: S.shell, home: atHome(), arc: !!S.arc,
+      entries: info.entries || 0, classes: info.classes || 0,
+      sel: S.sel ? S.sel.name : null, edits: Object.keys(S.edits).length, open: S.open.length,
+      audit: !!AUD.rep, proj: { root: !!P.root, name: P.name, problems: P.problems.length },
+      cursor: CFG.cursor, cursorImg: !!CFG.cursorImg,
+      upd: { state: U.state, hasUpdate: !!U.hasUpdate, tag: U.tag || "", shaOk: U.shaOk, note: String(U.error || "").slice(0, 90) },
+      pending: !!(U.pending && U.pending.ok !== false),
+    };
+  }
+
+  function helpFind() {
+    var H = RH();
+    if (!H) return [];
+    var q = String(helpUI.q || "").trim();
+    var list = q ? H.find(q, 40) : H.topics();
+    if (helpUI.group) list = list.filter(function (t) { return t.g === helpUI.group; });
+    return list;
+  }
+
+  // Тема по умолчанию — не первая в списке, а та, которую подсказало состояние.
+  function helpTopic() {
+    var H = RH();
+    if (!H) return null;
+    if (helpUI.topic) { var t = H.byId(helpUI.topic); if (t) return t; }
+    return H.byId(H.first(helpState())) || H.topics()[0] || null;
+  }
+
+  function helpGo(id) { helpUI.topic = id; helpRender(); }
+
+  // Один совет = строка с точкой уровня, текстом и (если есть к чему вести) кнопкой перехода.
+  function helpAdvice(it) {
+    var H = RH();
+    var link = !!(H && it.topic);
+    var r = el("button", "hprow" + (link && helpUI.topic === it.topic ? " on" : ""));
+    r.appendChild(el("i", "hlvl " + it.lvl));
+    var t = el("div");
+    // Жирная строка — название темы, серая — сам совет. Когда темы нет, дублировать текст
+    // двумя строками бессмысленно: это был бы тот же самый совет, только дважды.
+    t.appendChild(el("b", null, link ? H.title(it.topic) : it.text));
+    if (link) t.appendChild(el("span", null, it.text));
+    r.appendChild(t);
+    if (link) {
+      r.onclick = function () { helpGo(it.topic); status("помощь: " + H.title(it.topic)); };
+      r.title = "открыть тему «" + H.title(it.topic) + "»";
+    }
+    return r;
+  }
+
+  function helpCard(t) {
+    var H = RH(), box = el("div", "card");
+    box.id = "helpCard";
+    var cap = el("div");
+    cap.appendChild(el("h4", null, t.title));
+    cap.appendChild(el("span", "pill", (H.group(t.g) || {}).name || t.g));
+    box.appendChild(cap);
+    var ol = el("ol", "hsteps");
+    t.steps.forEach(function (s) { ol.appendChild(el("li", null, s)); });
+    box.appendChild(ol);
+    if (t.note) box.appendChild(el("div", "note", t.note));
+    var acts = el("div", "hacts");
+    (t.acts || []).forEach(function (a) {
+      var b = el("button", "btn glass", a.label);
+      b.title = a.arg ? "перейти: " + a.arg : "сделать это сейчас";
+      b.onclick = function () { helpAct(a.op, a.arg); };
+      acts.appendChild(b);
+    });
+    box.appendChild(acts);
+    return box;
+  }
+
+  function helpRender() {
+    var H = RH(), body = $("helpBody");
+    if (!H || !body) return;
+    var st = helpState();
+    body.innerHTML = "";
+
+    var row = el("div", "row"), lbl = el("div", "lbl");
+    lbl.appendChild(el("b", null, "Что нужно сделать?"));
+    lbl.appendChild(el("span", null, "по-русски, по названию кнопки или по клавише: «курсор», «maven», «ctrl+o»"));
+    row.appendChild(lbl);
+    var ctl = el("div", "ctl");
+    var inp = el("input");
+    inp.type = "search"; inp.id = "helpQ"; inp.placeholder = "найти в помощи"; inp.value = helpUI.q;
+    inp.title = "список сужается, пока пишете";
+    inp.oninput = function () { helpUI.q = inp.value; helpSync(); };
+    var clr = el("button", "btn ghost", "Сбросить");
+    clr.title = "показать все темы";
+    clr.onclick = function () { helpUI.q = ""; if ($("helpQ")) $("helpQ").value = ""; helpSync(); };
+    ctl.appendChild(inp);
+    ctl.appendChild(clr);
+    ctl.appendChild(el("span", "pill", pl(H.stats().topics, "тема", "темы", "тем")));
+    row.appendChild(ctl);
+    body.appendChild(row);
+
+    var ch = H.checklist(st);
+    var box = el("div", "card");
+    box.appendChild(el("h4", null, "сейчас по ситуации"));
+    var list = el("div", "hlist");
+    if (!ch.length) list.appendChild(el("div", "hint", "придраться не к чему — вот темы ниже"));
+    ch.forEach(function (it) { list.appendChild(helpAdvice(it)); });
+    box.appendChild(list);
+    body.appendChild(box);
+
+    var t = helpTopic();
+    if (t) body.appendChild(helpCard(t));
+
+    var all = el("div", "card");
+    var cap = el("div");
+    cap.appendChild(el("h4", null, String(helpUI.q || "").trim() ? "найдено" : "все темы"));
+    var cnt = el("span", "pill", "");
+    cnt.id = "helpCount";
+    cap.appendChild(cnt);
+    all.appendChild(cap);
+    var l2 = el("div", "hlist");
+    l2.id = "helpList";
+    helpFind().forEach(function (x) {
+      var r = el("button", "hprow" + (t && x.id === t.id ? " on" : ""));
+      r.appendChild(el("i", "hlvl " + (t && x.id === t.id ? "info" : "ok")));
+      var d = el("div");
+      d.appendChild(el("b", null, x.title));
+      d.appendChild(el("span", null, x.steps[0]));
+      r.appendChild(d);
+      r.onclick = function () { helpGo(x.id); status("помощь: " + x.title); };
+      l2.appendChild(r);
+    });
+    all.appendChild(l2);
+    body.appendChild(all);
+    body.appendChild(el("div", "note",
+      "Помощник не подключается к сети и ничего не читает с диска: он смотрит, что открыто в этой программе, " +
+      "и говорит, что из этого стоит сделать дальше. Ошиблись темой — Ctrl+, настройки, F1 снова сюда."));
+    helpSync();
+    helpUI.ui = {
+      q: $("helpQ"), count: $("helpCount"), list: l2, card: $("helpCard"),
+      advice: box.querySelectorAll(".hprow").length,
+    };
+  }
+
+  // Поиск не пересобирает всё окно: список и счётчик обновляются на месте.
+  function helpSync() {
+    var H = RH();
+    if (!H || !helpUI.ui) return;
+    var list = helpFind();
+    var l2 = helpUI.ui.list;
+    l2.innerHTML = "";
+    var cur = helpTopic();
+    list.forEach(function (x) {
+      var r = el("button", "hprow" + (cur && x.id === cur.id ? " on" : ""), null);
+      r.appendChild(el("i", "hlvl " + (cur && x.id === cur.id ? "info" : "ok")));
+      var d = el("div");
+      d.appendChild(el("b", null, x.title));
+      d.appendChild(el("span", null, x.steps[0]));
+      r.appendChild(d);
+      r.onclick = function () { helpGo(x.id); status("помощь: " + x.title); };
+      l2.appendChild(r);
+    });
+    if (!list.length) l2.appendChild(el("div", "hint", "ничего не нашлось по «" + helpUI.q + "» — попробуйте название кнопки или Alt+/Ctrl-сочетание"));
+    helpUI.ui.count.textContent = list.length + " из " + H.stats().topics;
+  }
+
+  // Одна строка про базу: «24 темы · 6 групп». Числа берутся из модуля, а не из головы,
+  // чтобы после добавления темы счёт не остался прежним.
+  function helpStats() {
+    var H = RH();
+    if (!H) return "база не загружена";
+    var s = H.stats();
+    return pl(s.topics, "тема", "темы", "тем") + " · " + pl(s.groups, "группа", "группы", "групп") + " · офлайн";
+  }
+
+  function buildHelp() {
+    var H = RH();
+    var ov = $("overlay");
+    ov.innerHTML = "";
+    var dlg = el("div", "dialog");
+    var head = el("div", "head");
+    head.appendChild(el("h3", null, "Помощник"));
+    head.appendChild(el("span", "grow"));
+    head.appendChild(el("span", "hint", helpStats()));
+    var x = el("button", "icon");
+    x.title = "Закрыть — Esc";
+    x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    x.onclick = function () { closeSettings(); };
+    head.appendChild(x);
+    dlg.appendChild(head);
+
+    var body = el("div", "body"), nav = el("nav"), page = el("div", "page");
+    var groups = [["", "все темы"]].concat(H ? H.groups().map(function (g) { return [g.id, g.name]; }) : []);
+    groups.forEach(function (g) {
+      var n = el("div", g[0] === helpUI.group ? "on" : null, g[1]);
+      n.onclick = function () { helpUI.group = g[0]; helpUI.q = ""; buildHelp(); };
+      nav.appendChild(n);
+    });
+    page.id = "helpBody";
+    body.appendChild(nav);
+    body.appendChild(page);
+    dlg.appendChild(body);
+
+    var foot = el("div", "foot");
+    var bk = el("button", "btn", "Все клавиши");
+    bk.title = "страница «Клавиши» в настройках";
+    bk.onclick = function () { helpAct("keys"); };
+    var bs = el("button", "btn glass", "Настройки");
+    bs.title = "Ctrl+,";
+    bs.onclick = function () { helpAct("settings"); };
+    foot.appendChild(bk);
+    foot.appendChild(bs);
+    foot.appendChild(el("span", "grow"));
+    foot.appendChild(tgLink("tgmini"));
+    foot.appendChild(el("span", "hint", "помощь офлайн"));
+    var ok = el("button", "btn primary", "Готово");
+    ok.onclick = function () { closeSettings(); };
+    foot.appendChild(ok);
+    dlg.appendChild(foot);
+    ov.appendChild(dlg);
+    ov.hidden = false;
+    ov.onclick = function (e) { if (e.target === ov) closeSettings(); };
+    helpRender();
+    var i = $("helpQ");
+    if (i) i.focus();
+  }
+
+  function openHelp(topicId) {
+    if (topicId) helpUI.topic = String(topicId);
+    if (!RH()) { toast("база помощи не загружена", "bad"); return false; }
+    if (!$("helpBody")) buildHelp(); else helpRender();
+    return true;
+  }
+
+  function goHelp(topicId) {
+    if (openHelp(topicId)) status("помощь: " + ((RH().byId(helpUI.topic) || {}).title || "что сделать дальше"));
+  }
+
+  // Живость перехода без последствий: чем он должен быть обеспечен, чтобы кнопка не была
+  // пустой. dry-режим самопроверки опирается именно на это — строить jar или выгружать
+  // исходники «для проверки кнопки» нельзя: сборка до правки потом врал бы за проверку патча.
+  function helpNeeds(op, arg) {
+    switch (op) {
+      case "open": return !!$("file");
+      case "jar": return S.shell === "proj" || !!S.arc;
+      case "exportAll": case "mode": case "bottom": case "edit": return !!S.arc;
+      case "check": return !!S.sel;
+      case "update": return !!updBridge();
+      case "keys": return SET_PAGES.indexOf("Клавиши") >= 0;
+      case "settings": return SET_PAGES.indexOf(String(arg || "Оформление")) >= 0;
+      case "shell": case "home": case "close": case "quality": return true;
+      default: return false;
+    }
+  }
+
+  // Переходы помощника: только существующие кнопки и вкладки. Возвращает, что получилось,
+  // — это читает самопроверка, чтобы мёртвая кнопка не осталась незамеченной.
+  // dry=1 нужен именно ей: он сверяет предусловие и ничего не трогает в состоянии.
+  function helpAct(op, arg, dry) {
+    var r = { op: op || "", arg: arg || "", ok: false };
+    if (dry) {
+      r.ok = helpNeeds(op, arg);
+      if (!r.ok) r.err = "переходу нечего делать в текущем состоянии";
+      else r.dry = "предусловие сверено, состояние не тронуто";
+      return r;
+    }
+    switch (op) {
+      case "open":
+        closeSettings();
+        $("file").click(); r.ok = true; break;
+      case "home":
+        closeSettings(); r.msg = goHomeScreen(); r.ok = true; break;
+      case "keys":
+        r.ok = openSettings2("Клавиши"); break;
+      case "edit":
+        closeSettings(); r.msg = toggleEdit(true); r.ok = true; break;
+      case "jar":
+        closeSettings();
+        if (S.shell === "proj") { projBuild(); } else if (S.arc) { buildJar(); } else { toast("сначала откройте архив — Ctrl+O", "warn"); break; }
+        r.ok = true; break;
+      case "check":
+        closeSettings();
+        if (!S.sel) { toast("выберите файл в дереве слева", "warn"); break; }
+        checkFile(); r.ok = true; break;
+      case "exportAll":
+        closeSettings();
+        if (!S.arc) { toast("архив не открыт", "warn"); break; }
+        exportAll(); r.ok = true; break;
+      case "mode":
+        if (!S.arc) { toast("режим включается, когда открыт архив", "warn"); break; }
+        closeSettings(); setMode(arg === "cmp" ? "cmp" : arg === "src" ? "src" : "dis"); r.ok = true; break;
+      case "bottom":
+        if (!S.arc) { toast("панель — про открытый архив", "warn"); break; }
+        closeSettings(); setBottom(true, arg || "info"); r.ok = true; break;
+      case "shell":
+        closeSettings(); setShell(arg === "proj" || arg === "grad" || arg === "audit" ? arg : "de"); r.ok = true; break;
+      case "quality":
+        // Тот же «Аудит», но сразу вкладка «Качество»: помощник не должен гадать, где переключатель.
+        closeSettings(); qualityHotkey(); r.ok = true; break;
+      case "settings":
+        r.ok = openSettings2(arg || "Оформление"); break;
+      case "update":
+        closeSettings();
+        if (!updBridge()) { toast("окно обновлений есть в Ruin-DE.exe", "warn"); break; }
+        updDialog(); r.ok = true; break;
+      case "close":
+        closeSettings(); r.ok = true; break;
+      default:
+        r.err = "неизвестное действие";
+    }
+    if (r.msg) status(r.msg);
+    if (helpUI.ui) helpRender();
+    return r;
+  }
+
+  // Снимок окна помощника для самопроверки: считает настоящие узлы DOM, а не то, что
+  // должно было получиться. rows=0 при открытом окне означало бы пустой список.
+  function helpInfo() {
+    var H = RH(), t = helpTopic();
+    // .hlist в окне два: первый — советы по ситуации, второй — список тем.
+    var lists = document.querySelectorAll("#helpBody .hlist");
+    var ft = document.querySelector(".dialog .foot");
+    return {
+      foot: ft ? Math.round(ft.getBoundingClientRect().height) : 0,
+      module: !!H, open: !$("overlay").hidden && !!$("helpBody"),
+      topics: H ? H.stats().topics : 0, groups: H ? H.stats().groups : 0,
+      steps: H ? H.stats().steps : 0,
+      nav: document.querySelectorAll(".dialog nav div").length,
+      rows: document.querySelectorAll("#helpBody .hprow").length,
+      card: t ? t.title : "", cardId: t ? t.id : "", cardSteps: t ? t.steps.length : 0,
+      acts: document.querySelectorAll("#helpBody .hacts .btn").length,
+      search: !!$("helpQ"), q: helpUI.q, group: helpUI.group,
+      advice: lists.length ? lists[0].querySelectorAll(".hprow").length : 0,
+      count: ($("helpCount") || {}).textContent || "",
+    };
+  }
+
+  // Настройки из помощника: окно одно, поэтому сначала закрываем помощь, потом открываем
+  // нужную страницу. Страницы, которой нет в SET_PAGES, — это не «открылось», а ошибка.
+  function openSettings2(page) {
+    var want = String(page || "");
+    if (want && SET_PAGES.indexOf(want) < 0) return false;
+    closeSettings();
+    openSettings(want || undefined);
+    return true;
+  }
+
+  /* --------------------------------------------------------- окно настроек */
   var SET_PAGES = ["Оформление", "Курсор", "Редактор", "Клавиши", "О программе"];
   var setPage = "Оформление";
 
@@ -401,6 +952,93 @@
     ov.onclick = function (e) { if (e.target === ov) closeSettings(); };
   }
 
+  // Блок «свой курсор» на странице «Курсор»: кнопка выбора файла, превью, по которому кликают
+  // по острию, и две готовые привязки. Никаких правок реестра и системной схемы — CSS-курсор
+  // живёт только в этом окне, о чём прямо сказано в подсказке.
+  function cursorBlock(host) {
+    var C = RC();
+    var has = !!CUR.img;
+
+    var pick = rowBox(host, "Картинка", "png, gif, bmp, webp, jpg, ico — сторона до " + (C ? C.MAXD : 96) + " px");
+    var btn = el("button", "btn", "Загрузить картинку…");
+    btn.title = "файл читается страницей и хранится в настройках, на диск ничего не пишем";
+    btn.onclick = function () { $("curFile").click(); };
+    pick.appendChild(btn);
+    var pic = el("span", "pill" + (has ? "" : " warn"),
+      has ? CUR.w + "×" + CUR.h + " px" : (CUR.err || "не загружена"));
+    pick.appendChild(pic);
+    if (has) {
+      var del = el("button", "btn ghost", "Убрать");
+      del.title = "удалить картинку из настроек";
+      del.onclick = function () { cursorClearPic(); };
+      pick.appendChild(del);
+    }
+    if (has) pick.appendChild(el("span", "hint", (CUR.name || "") + " · хранится в настройках"));
+
+    var box = rowBox(host, "Остриё", "кликните по картинке там, где кончик указателя");
+    if (!has) {
+      box.appendChild(el("span", "hint", "сначала загрузите картинку"));
+      host.appendChild(el("div", "hint",
+        "Курсор меняется только в окне Ruin DE: системную схему Windows страница не трогает. " +
+        "У .ico и .cur их собственное остриё не читается — поставьте его кликом."));
+      return;
+    }
+    var z = Math.max(2, Math.floor(132 / Math.max(1, Math.min(CUR.w, CUR.h))));
+    var prev = el("div", "curprev");
+    var cv = document.createElement("canvas");
+    cv.width = CUR.w * z; cv.height = CUR.h * z;
+    var g = cv.getContext && cv.getContext("2d");
+    if (g) {
+      try {
+        g.imageSmoothingEnabled = false;
+        g.drawImage(CUR.img, 0, 0, cv.width, cv.height);
+      } catch (e) { /* картинка уже проверена, а без превью курсор всё равно работает */ }
+    }
+    prev.appendChild(cv);
+    var dot = el("i");
+    prev.appendChild(dot);
+    prev.title = "клик = куда смотрит курсор";
+    prev.onclick = function (ev) {
+      var r = (cv.getBoundingClientRect && cv.getBoundingClientRect()) || prev.getBoundingClientRect();
+      if (!C || !r.width || !r.height) return;
+      CFG.cursorHotX = Math.round(C.clampFrac((ev.clientX - r.left) / r.width) * 1000) / 1000;
+      CFG.cursorHotY = Math.round(C.clampFrac((ev.clientY - r.top) / r.height) * 1000) / 1000;
+      saveCfg(); applyTheme(); mark();
+    };
+    var coord = el("span", "mono");
+    // Подсветка пресета: активна та кнопка, чья точка ближайшая к тому, что выбрали кликом.
+    function mark() {
+      dot.style.left = (CFG.cursorHotX * 100).toFixed(1) + "%";
+      dot.style.top = (CFG.cursorHotY * 100).toFixed(1) + "%";
+      var hs = C ? C.hotspot(CFG.cursorHotX, CFG.cursorHotY, CUR.w, CUR.h) : null;
+      coord.textContent = hs ? hs.x + "," + hs.y + " px" : "—";
+      var near = C ? C.anchorNear(CFG.cursorHotX, CFG.cursorHotY).id : "";
+      Array.prototype.forEach.call(box.querySelectorAll(".seg button"), function (b) {
+        b.classList.toggle("on", b.dataset.hot === near);
+      });
+    }
+    var s = el("div", "seg");
+    CUR_HOT.forEach(function (h) {
+      var b = el("button", null, h.name);
+      b.dataset.hot = h.id;
+      b.title = (C ? (C.anchor(h.id).fx * 100) + "% × " + (C.anchor(h.id).fy * 100) + "%" : h.name);
+      b.onclick = function () {
+        var a = C ? C.anchor(h.id) : { fx: 0, fy: 0 };
+        CFG.cursorHotX = a.fx; CFG.cursorHotY = a.fy;
+        saveCfg(); applyTheme(); mark(); status("остриё: " + h.name);
+      };
+      s.appendChild(b);
+    });
+    box.appendChild(prev);
+    box.appendChild(s);
+    box.appendChild(coord);
+    box.appendChild(el("span", "hint", "курсор в окне · не в Windows"));
+    mark();
+    host.appendChild(el("div", "hint",
+      "Ползунок «Размер» тянет картинку вместе с остриём: доли сохраняются, поэтому центр остаётся центром. " +
+      "Если движок не смог взять файл, вместо него покажется тонкая стрелка — окно не останется без курсора."));
+  }
+
   function renderSetPage(host) {
     if (setPage === "Оформление") {
       segRow(host, "Тема", "Ctrl+T листает темы по кругу", themeList(), CFG.theme,
@@ -415,7 +1053,11 @@
       checkRow(host, "Перенос длинных строк", "иначе код листается вбок", CFG.wrap, function (v) { CFG.wrap = v; if (S.sel) show(); saveCfg(); });
     } else if (setPage === "Курсор") {
       segRow(host, "Форма", "рисуется на лету, действует только в окне Ruin DE", CURSORS, CFG.cursor,
-        function (v) { CFG.cursor = v; applyTheme(); saveCfg(); });
+        function (v) {
+          CFG.cursor = v; applyTheme(); saveCfg();
+          if (v === "img") { openSettings(); if (CUR.err) toast("свой курсор: " + CUR.err, "warn"); }
+        });
+      if (CFG.cursor === "img") cursorBlock(host);
       rangeRow(host, "Размер", "100 % ≈ обычный", 80, 240, 10, CFG.cursorSize, function (v) { return v + " %"; },
         function (v) { CFG.cursorSize = v; applyTheme(); saveCfg(); });
       swatchRow(host, "Цвет", "обводка подбирается сама под контраст", CURSOR_COLORS, CFG.cursorColor,
@@ -449,8 +1091,11 @@
       ["Ctrl+E", "режим правки вкл/выкл (карандаш в доке)"],
       ["Ctrl+S", "сохранить правку текущего файла"], ["Ctrl+B", "собрать jar с правками ресурсов"],
       ["Ctrl+W", "закрыть текущую вкладку файла"], ["Ctrl+K", "закрыть архив (правки спрошу)"], ["Ctrl+T", "следующая тема"],
-      ["Ctrl+H", "главный экран / назад к архиву"], ["Ctrl+,", "настройки"],
+      ["Ctrl+H", "главный экран / назад к архиву"], ["Ctrl+,", "настройки"], ["F1", "помощник — что делать, если запутались"],
       ["Alt+↓ / Alt+↑", "панель под редактором: показать / спрятать"],
+      ["Alt+P", "декомпилятор ↔ свой проект"], ["Alt+G", "декомпилятор ↔ градиент"],
+      ["Alt+A", "декомпилятор ↔ аудит jar — проверка на вредоносный код"],
+      ["Alt+Q", "аудит jar — вкладка «Качество»: оценки по категориям и список находок"],
       ["Ctrl+1", "режим «Исходник» — только код"], ["Ctrl+2", "режим «Split + Байткод» — код и дизассемблер рядом"], ["Ctrl+7", "режим «Сравнить» со вторым архивом"],
       ["Ctrl+3 … Ctrl+6", "вид в панели: класс, строки, зависимости, правки"],
       ["Esc", "закрыть настройки / сбросить поиск"], ["Tab", "в редакторе — 4 пробела"]]
@@ -474,7 +1119,7 @@
         "Своё: constant pool, разбор байткода по JVMS, эвристическая сборка блоков, свой ZIP-читатель и свой компоновщик архивов. " +
         "Компиляции нет: правка меняет текст, .class остаются как в оригинале."));
       var who = rowBox(host, "Ruin Studio", null);
-      who.appendChild(tgLink());
+      who.appendChild(tgLink("tgmini"));
       who.appendChild(el("span", "hint", "автор "));
       who.appendChild(el("b", null, "@feather_off"));
       // Обновления: здесь только переключатели, сами действия — в окне по чипу в шапке.
@@ -488,7 +1133,7 @@
       } else {
         up.appendChild(el("span", "hint", "в браузере обновлений нет: подменять exe должно приложение"));
       }
-      checkRow(host, "Проверять при запуске", "один тихий запрос к GitHub при открытии окна", CFG.autoUpdate,
+      checkRow(host, "Проверять при запуске", "тихий запрос при открытии окна; частота — ниже", CFG.autoUpdate,
         function (v) { CFG.autoUpdate = v; saveCfg(); });
       var rc = rowBox(host, "Канал", "репозиторий с релизами; пусто — как задано в сборке");
       var ri = el("input");
@@ -502,6 +1147,22 @@
       };
       rc.appendChild(ri);
       rc.appendChild(el("span", "hint", "свои релизы — только свой репозиторий"));
+      checkRow(host, "Бета-канал", "считать предварительные релизы (prerelease) обновлением, а не просто показывать в списке", CFG.updateBeta,
+        function (v) {
+          CFG.updateBeta = v;
+          saveCfg();
+          toast(v ? "бета-канал включён" : "бета-канал выключен");
+          updCheck(false);
+        });
+      segRow(host, "Тихая проверка", "как часто спрашивать GitHub в фоне; кнопка «Проверить» всегда идёт в сеть",
+        [{ id: 0, name: "каждый запуск", hint: "запрос при каждом открытии окна" },
+        { id: 24, name: "раз в сутки", hint: "не чаще раза в сутки — GitHub даёт 60 запросов в час без токена" },
+        { id: 168, name: "раз в неделю" }],
+        CFG.updateEvery, function (v) {
+          CFG.updateEvery = v;
+          saveCfg();
+          toast("тихая проверка: " + (v <= 0 ? "каждый запуск" : v >= 168 ? "раз в неделю" : "раз в сутки"));
+        });
       var st = window.RuinApp ? window.RuinApp.info() : { entries: 0, classes: 0 };
       var kvbox = rowBox(host, "Что сейчас открыто", null);
       kvbox.appendChild(el("span", "pill", st.entries ? pl(st.entries, "запись", "записи", "записей") : "пусто"));
@@ -548,11 +1209,19 @@
       }
       var wasCompare = S.wantCmp;
       S.wantCmp = false;
+      var wasAudit = S.wantAudit;
+      S.wantAudit = false;
+      var wasQuality = S.wantQuality;
+      S.wantQuality = false;
       setOpened(arc, file.name);
       buildTree();
       if (arc.kind === "class" && arc.primary) pick(arc.primary); else show();
       status("открыт " + file.name);
       if (wasCompare) { status("теперь второй архив — для вкладки «Сравнение»"); $("file2").click(); }
+      // Кнопка «Проверка плагина на вредоносный код» с главного экрана: файл выбрали —
+      // сами уводим в аудит и считаем паспорт, человеку не нужно ничего искать руками.
+      else if (wasAudit) { auditStart(); }
+      else if (wasQuality) { qualityStart(); }
     }).catch(function (err) {
       status("не читается: " + (err && err.message || err), "bad");
       $("pane").innerHTML = '<div class="note bad">Ошибка разбора: ' + esc(err && err.message || err) + "</div>";
@@ -567,6 +1236,10 @@
     S.open = []; S.bottom = false; S.split = false; S.tab = S.tab === "cmp" ? "dis" : S.tab;
     S.edit = !!CFG.editDefault;
     bufCache = Object.create(null);
+    S.jdmap = null;
+    // Паспорт привязан к конкретным байтам: сменился архив — старые хэши и вердикт врали бы.
+    AUD.rep = null; AUD.repB = null; AUD.diff = null; AUD.rows = null; AUD.hits = null;
+    AUD.err = ""; AUD.open = ""; AUD.scan = null;
     document.body.classList.remove("bottom-open");
     document.body.classList.remove("split-open");
     ["search", "exportZip", "compare", "btnClose", "btnJar", "exportJava", "btnCheck", "railTree", "btnRefreshTree"].forEach(function (id) {
@@ -910,7 +1583,9 @@
     // Экран градиента живёт своим DOM: как только pane перерисован во что-то другое,
     // ссылка на него уходит в null, чтобы RuinApp.gradient() не писал в мёртвые поля.
     if (S.shell !== "grad") gradUI = null;
+    if (S.shell !== "audit") auditUI = null;
     if (S.shell === "grad") return gradView(pane);
+    if (S.shell === "audit") return auditView(pane);
     if (S.shell === "proj") return projView(pane);
     if (atHome()) return homeView(pane);
     updateFileTabs();
@@ -1072,7 +1747,7 @@
         var g = el("span", "ln", String(i + 1));
         rowEl.appendChild(g);
       }
-      var html = hl(l);
+      var html = jd(l);
       if (q && l.toLowerCase().indexOf(q.toLowerCase()) >= 0) html = highlightFind(l, q);
       var s = el("span");
       s.innerHTML = html;
@@ -1365,10 +2040,31 @@
     b4.title = "раскраска текста через &#RRGGBB — Alt+G";
     b4.onclick = function () { setShell("grad"); };
     act.appendChild(b4);
+    // Отдельная кнопка про «вредоносный код»: человек ищет именно её, а не «аудит».
+    var b5 = el("button", "btn big");
+    b5.id = "homeAudit";
+    b5.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.4 7.6-8 9-4.6-1.4-8-4-8-9V7z"/><path d="M12 8v4"/><path d="M12 15h.01"/></svg><span>Проверка плагина на вредоносный код</span>';
+    b5.title = "паспорт jar без запуска: сеть, exec, подозрительные строки и sha256 — Alt+A";
+    b5.onclick = function () {
+      if (S.arc && S.bytes && S.bytes.length) { auditStart(); return; }
+      S.wantAudit = true; $("file").click();
+    };
+    act.appendChild(b5);
+    // «Разбор на качество» — про тот же jar, но вопрос другой, поэтому кнопка своя:
+    // человеку чаще нужно «написать лучше», чем «проверить на вирус».
+    var b6 = el("button", "btn big");
+    b6.id = "homeQuality";
+    b6.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M2 20h20"/></svg><span>Разбор плагина на качество</span>';
+    b6.title = "оценка кода без запуска: plugin.yml, конфиг и байткод — Alt+Q";
+    b6.onclick = function () {
+      if (S.arc && S.bytes && S.bytes.length) { qualityStart(); return; }
+      S.wantQuality = true; $("file").click();
+    };
+    act.appendChild(b6);
     hero.appendChild(act);
 
     var keys = el("div", "hero-keys");
-    [["Ctrl+O", "открыть архив"], ["Alt+P", "декомпилятор / свой проект"], ["Alt+G", "градиент для чата"], ["Ctrl+E", "режим правки (карандаш в доке)"], ["Ctrl+2", "split: код и байткод рядом"],
+    [["Ctrl+O", "открыть архив"], ["Alt+P", "декомпилятор / свой проект"], ["Alt+G", "градиент для чата"], ["Alt+A", "аудит jar: паспорт и сравнение"], ["Alt+Q", "аудит jar: разбор на качество"], ["Ctrl+E", "режим правки (карандаш в доке)"], ["Ctrl+2", "split: код и байткод рядом"],
      ["Ctrl+W", "закрыть вкладку файла"], ["Ctrl+T", "сменить тему"],
      ["Ctrl+B", "собрать jar"], ["Ctrl+,", "настройки"], ["Ctrl+H", "эта страница"]].forEach(function (p) {
       var d = el("div");
@@ -1922,7 +2618,7 @@
   // Две оболочки в одном окне: «Декомпилятор» про чужой jar, «Проект» про свои файлы.
   // «Градиент» — третья: ей не нужен ни архив, ни диск, это калькулятор раскраски чата.
   function setShell(mode) {
-    mode = mode === "proj" || mode === "grad" ? mode : "de";
+    mode = mode === "proj" || mode === "grad" || mode === "audit" ? mode : "de";
     if (mode === "proj" && !bridge()) {
       toast("папка проекта и Maven доступны в Ruin-DE.exe", "warn");
       return S.shell;
@@ -1931,10 +2627,12 @@
     S.shell = mode;
     document.body.classList.toggle("proj-mode", mode === "proj");
     document.body.classList.toggle("grad-mode", mode === "grad");
-    var a = $("smDe"), b = $("smProj"), g = $("smGrad");
+    document.body.classList.toggle("audit-mode", mode === "audit");
+    var a = $("smDe"), b = $("smProj"), g = $("smGrad"), u = $("smAudit");
     if (a) a.classList.toggle("on", mode === "de");
     if (b) b.classList.toggle("on", mode === "proj");
     if (g) g.classList.toggle("on", mode === "grad");
+    if (u) u.classList.toggle("on", mode === "audit");
     if (mode === "proj") {
       setHome(false);
       projTool();
@@ -1946,6 +2644,13 @@
       setHome(false);
       show();
       status("градиент — цвета и текст, Alt+G назад");
+    } else if (mode === "audit") {
+      setHome(false);
+      show();
+      status(AUD.tab === "quality"
+        ? (QU.rep ? "качество: " + QU.rep.name + " — " + QU.rep.score.toFixed(1) + " из 100, Alt+Q назад"
+          : "разбор на качество — откройте jar и нажмите «Разобрать», Alt+Q назад")
+        : (AUD.rep ? "аудит: " + AUD.rep.name : "аудит — откройте jar и нажмите «Паспорт», Alt+A назад"));
     } else {
       updateChips();
       buildTree();
@@ -1985,6 +2690,10 @@
       // rev9: формат вывода. Нет поля — значит, настройка из rev7/rev8, там был только &#RRGGBB.
       format: g.format === "mini" ? "mini" : "hex",
       escape: g.escape !== false,
+      // pos — позиции опор в процентах, их приносит выбранный шаблон (G.PRESETS). Живёт ровно
+      // пока длина совпадает со stops: поля ввода показывают чистый hex, и без отдельного
+      // массива разрыв вроде Portal 49%/51% потерялся бы при первом же клике по пипетке.
+      pos: Array.isArray(g.pos) && g.pos.length === stops.length ? g.pos.slice() : null,
     };
   }
   function gradMax() {
@@ -1993,8 +2702,12 @@
   function gradPut(patch) {
     var st = gradState();
     if (patch) {
+      var was = st.stops.length;
       if (Array.isArray(patch.stops) && patch.stops.length) {
         st.stops = patch.stops.map(function (v) { return typeof v === "string" ? v : ""; });
+        // Число опор поменялось — старые позиции к новому списку не подходят: без этого
+        // добавленный цвет встал бы на позицию чужого шаблона и градиент скакнул бы на глазах.
+        if (st.stops.length !== was) st.pos = null;
       }
       if (typeof patch.a === "string") st.stops[0] = patch.a;
       if (typeof patch.b === "string") st.stops[st.stops.length - 1] = patch.b;
@@ -2002,6 +2715,10 @@
       if (patch.lower !== undefined) st.lower = !!patch.lower;
       if (patch.format === "hex" || patch.format === "mini") st.format = patch.format;
       if (patch.escape !== undefined) st.escape = !!patch.escape;
+      // pos: null снять позиции, массив — поставить, если он по длине совпадает со списком опор.
+      if (patch.pos !== undefined) {
+        st.pos = Array.isArray(patch.pos) && patch.pos.length === st.stops.length ? patch.pos.slice() : null;
+      }
     }
     var D = (root.RuinGradient || {}).DEFAULTS || { a: "#54daf4", b: "#545eb6" };
     if (!st.stops.length) st.stops = [D.a, D.b];
@@ -2009,6 +2726,7 @@
     CFG.grad = {
       stops: st.stops.slice(0, gradMax()), text: st.text, lower: !!st.lower,
       format: st.format === "mini" ? "mini" : "hex", escape: st.escape !== false,
+      pos: st.pos && st.pos.length === st.stops.length ? st.pos.slice() : null,
     };
     saveCfg();
     return gradState();
@@ -2019,6 +2737,32 @@
     if (i < 0 || i >= st.stops.length) return st;
     st.stops[i] = v;
     return gradPut({ stops: st.stops });
+  }
+
+  // Совпадает ли текущий набор опор с одним из шаблонов: нужен и для подсветки плитки, и для
+  // отчёта selftest («применили — и правда этот шаблон»). Сравнение по нормализованным hex и
+  // позициям, потому что человек мог напечатать «#54D» вместо «#5544dd».
+  function gradTplMatch(st) {
+    var G = root.RuinGradient;
+    if (!G || !G.presets || !st) return null;
+    var hit = null;
+    G.presets().forEach(function (p) {
+      if (hit || p.count !== st.stops.length) return;
+      for (var i = 0; i < p.count; i++) {
+        if ((G.hex(p.stops[i]) || "") !== (G.hex(st.stops[i]) || "")) return;
+        var a = p.pos ? p.pos[i] : null, b = st.pos ? st.pos[i] : null;
+        if ((a == null ? -1 : a) !== (b == null ? -1 : b)) return;
+      }
+      hit = p;
+    });
+    return hit;
+  }
+
+  // Применить шаблон: опорные цвета и их позиции целиком, всё остальное (текст, регистр,
+  // формат) остаётся как было — человек выбирает раскраску, а не пересобирает вкладку.
+  function gradUseTpl(p) {
+    if (!p) return gradState();
+    return gradPut({ stops: p.stops.slice(), pos: p.pos ? p.pos.slice() : null });
   }
   // Три записи из одних и тех же цветов: &#RRGGBB (Vanilla 1.16+, Adventure) по знаку,
   // &x&… (BungeeCord, LiteBans) и компактный MiniMessage <gradient:#a:#b>текст</gradient>.
@@ -2169,7 +2913,12 @@
     swap.title = "порядок опорных цветов наоборот";
     swap.onclick = function () {
       var st = gradState();
-      gradPut({ stops: st.stops.slice().reverse() });
+      // Позиции при развороте не просто переставляются, а зеркалятся (100 − p), иначе шаблон
+      // с неровными опорами после нажатия поехал бы в другую сторону от своих же цветов.
+      gradPut({
+        stops: st.stops.slice().reverse(),
+        pos: st.pos ? st.pos.slice().reverse().map(function (v) { return 100 - v; }) : null,
+      });
       gradUI.sync(true);
       status("порядок цветов перевёрнут");
     };
@@ -2250,6 +2999,124 @@
     var bad = el("div", "gbad");
     box.appendChild(bad);
 
+    /* --- Шаблоны -------------------------------------------------------------
+     * Готовые наборы опорных цветов из галереи пресетов RGBirdflop на birdflop.com. Сама таблица
+     * цветов живёт в src/gradient.js (G.PRESETS), здесь — сетка, поиск, группы и применение:
+     * клик по плитке заменяет опорные цвета выше целиком, вместе с их позициями. Поэтому
+     * «Portal» остаётся резкой границей на 49/51%, а не размазывается по равным отрезкам.
+     * Секция в самом низу вкладки намеренно: поля, превью и результат не должны съезжать,
+     * когда человек просто открыл вкладку.
+     */
+    var tsec = el("div", "gtpl");
+    var thead = el("div", "gtpl-head");
+    thead.appendChild(el("h3", null, "Шаблоны"));
+    var tcount = el("span", "gtpl-n", "");
+    thead.appendChild(tcount);
+    var trand = el("button", "btn glass gtpl-rand", "Случайный");
+    trand.title = "взять наугад любой шаблон из текущей подборки";
+    thead.appendChild(trand);
+    var tnote = el("p", "gtpl-note",
+      "Цвета и позиции взяты из галереи пресетов RGBirdflop на birdflop.com. Нажми на плитку — " +
+      "опорные цвета вверху заменятся целиком, текст и формат останутся твои.");
+    var tqwrap = el("div", "gtpl-tools");
+    var tq = el("input");
+    tq.type = "text"; tq.className = "gtpl-q"; tq.spellcheck = false;
+    tq.placeholder = "найти шаблон по имени…";
+    tq.title = "ищет по названию, регистр не важен: sky, rain, portal";
+    tqwrap.appendChild(tq);
+    var tclear = el("button", "btn glass gtpl-clear", "Снять фильтр");
+    tclear.title = "вернуть всю подборку";
+    tqwrap.appendChild(tclear);
+    var tbar = el("div", "gtpl-kinds");
+    var tgrid = el("div", "gtpl-grid");
+    tsec.appendChild(thead); tsec.appendChild(tnote); tsec.appendChild(tqwrap);
+    tsec.appendChild(tbar); tsec.appendChild(tgrid);
+    box.appendChild(tsec);
+    var tplNodes = [];   // {p, el} — только видимые плитки: подсветку обновлять без пересборки сетки
+    var TF = { q: "", k: "" };
+
+    function buildKinds() {
+      tbar.innerHTML = "";
+      var all = G && G.presets ? G.presets() : [];
+      function chip(k, label, n) {
+        var b = el("button", "gtpl-kind");
+        b.type = "button";
+        b.dataset.k = k;
+        b.appendChild(el("span", "gtpl-kind-l", label));
+        b.appendChild(el("span", "gtpl-kind-n mono", String(n)));
+        b.title = k ? "показать только «" + label + "»" : "показать все группы";
+        if ((TF.k || "") === k) b.classList.add("on");
+        b.onclick = function () {
+          TF.k = k;
+          buildKinds(); renderTpls();
+          status(k ? "группа: " + label : "группа снята — все шаблоны");
+        };
+        tbar.appendChild(b);
+      }
+      chip("", "все", all.length);
+      if (G && G.kinds) G.kinds().forEach(function (x) { chip(x.k, x.label, x.n); });
+    }
+
+    function renderTpls() {
+      if (!G || !G.presets) {
+        tgrid.innerHTML = "";
+        tgrid.appendChild(el("p", "gbad", "модуль gradient.js не загрузился — шаблоны недоступны"));
+        tcount.textContent = "";
+        return;
+      }
+      var needle = TF.q.trim().toLowerCase();
+      var shown = G.presets().filter(function (p) {
+        return (!TF.k || p.kind === TF.k) && (!needle || String(p.name).toLowerCase().indexOf(needle) >= 0);
+      });
+      tgrid.innerHTML = "";
+      tplNodes = [];
+      shown.forEach(function (p) {
+        var b = el("button", "gtpl-card");
+        b.type = "button";
+        b.dataset.i = String(p.i);
+        var bar = el("span", "gtpl-bar");
+        bar.style.background = p.css;
+        b.appendChild(bar);
+        b.appendChild(el("span", "gtpl-name", p.name));
+        b.appendChild(el("span", "gtpl-meta", pl(p.count, "цвет", "цвета", "цветов") + (p.pos ? " · позиции" : "")));
+        b.title = p.name + " — " + p.stops.join(" ") + (p.pos ? " (позиции " + p.pos.join(" / ") + "%)" : "");
+        b.onclick = function () { useTpl(p); };
+        tgrid.appendChild(b);
+        tplNodes.push({ p: p, el: b });
+      });
+      if (!shown.length) {
+        tgrid.appendChild(el("p", "gtpl-none",
+          "ни один шаблон не подходит — попробуй sky, rain, portal или сними группу"));
+      }
+      tcount.textContent = pl(shown.length, "шаблон", "шаблона", "шаблонов");
+      tclear.hidden = !TF.q && !TF.k;
+      markTpl();
+    }
+
+    // Подсветка «этот» — совпадают ли сейчас опоры с плиткой. Сравнение ведёт движок вкладки
+    // (gradTplMatch), потому что человек мог напечатать "#54D" и это тот же цвет.
+    function markTpl() {
+      var hit = gradTplMatch(gradState());
+      tplNodes.forEach(function (n) { n.el.classList.toggle("on", !!hit && hit.i === n.p.i); });
+    }
+
+    function useTpl(p) {
+      gradUseTpl(p);
+      gradUI.sync(true);
+      status("шаблон «" + p.name + "» — " + pl(p.count, "цвет", "цвета", "цветов") +
+        (p.pos ? " с позициями" : ""));
+      toast("шаблон «" + p.name + "» применён");
+    }
+
+    tq.oninput = function () { TF.q = tq.value; renderTpls(); };
+    tclear.onclick = function () { TF.q = ""; TF.k = ""; tq.value = ""; buildKinds(); renderTpls(); };
+    trand.onclick = function () {
+      if (!tplNodes.length) { status("подборка пуста — сначала сними фильтр", "warn"); return; }
+      useTpl(tplNodes[Math.floor(Math.random() * tplNodes.length)].p);
+    };
+    buildKinds();
+    renderTpls();
+
     pane.appendChild(box);
     gradUI = {
       box: box,
@@ -2302,9 +3169,1591 @@
         bad.textContent = r.ok ? "" : r.error;
         bad.hidden = !!r.ok;
         cp.disabled = !r.out;
+        // Плитка «этот» обязана подсвечиваться и когда цвет поменяли вводом, и когда вкладку
+        // перекрасил RuinApp.gradient() из selftest — иначе подсветка врёт после первого клика.
+        markTpl();
       },
     };
     gradUI.sync(true);
+  }
+
+  /* ------------------------------------------------------------ вкладка «Аудит»
+   *
+   * Четвёртая оболочка дока. Повод — разбор сборки CloudStudio 29.11.2026: тогда руками
+   * считали sha256 каждого jar внутри, искали exec и openStream по пулу констант и сверяли
+   * подменённый TAB с официальным списком классов. «Паспорт» делает ровно это одной кнопкой,
+   * «Сравнить» — то же про два архива. Ничего не запускаем: только читаем байты.
+   */
+
+  var AUD = {
+    rep: null, repB: null, diff: null, rows: null, hits: null,
+    query: "", open: "", busy: false, scan: null, err: "", ms: 0, file: "",
+    tab: "risk",   // "risk" — паспорт, "quality" — разбор на качество (см. qualityView)
+  };
+  var auditUI = null;   // живой экран: RuinApp.audit() сверяет DOM с ним, а не с мёртвой копией
+
+  function AA() { return root.RuinAudit; }
+
+  function auditCfg(patch) {
+    var a = CFG.audit || {};
+    var clamp = function (v, d) { v = Math.round(+v); return isNaN(v) ? d : Math.max(0, Math.min(3, v)); };
+    CFG.audit = {
+      // nested — насколько глубоко нырять во вложенные jar. 1 = посчитать хэш и вердикт
+      // каждому, 2 = разобрать и их содержимое тоже.
+      nested: clamp(patch && patch.nested != null ? patch.nested : a.nested, 1),
+      src: patch && patch.src !== undefined ? !!patch.src : !!a.src,
+      lib: patch && patch.lib !== undefined ? !!patch.lib : !!a.lib,
+    };
+    saveCfg();
+    return CFG.audit;
+  }
+
+  /** Ядро: синхронно собрать паспорт. sync-путь нужен --selftest, чтобы не гонять таймеры. */
+  function auditDo(u8, name) {
+    var A = AA();
+    if (!A) { AUD.err = "модуль audit.js не загрузился"; return null; }
+    AUD.err = "";
+    var t0 = Date.now();
+    try {
+      AUD.rep = A.passport(u8, name, { nested: auditCfg().nested });
+      AUD.rows = A.index(AUD.rep);
+      AUD.repB = null; AUD.diff = null; AUD.hits = null;
+    } catch (e) {
+      AUD.rep = null;
+      AUD.err = "паспорт не собрался: " + ((e && e.message) || e);
+    }
+    AUD.ms = Date.now() - t0;
+    AUD.busy = false;
+    // Строка состояния обязана отражать то, что на экране: иначе после «Паспорт» внизу
+    // всё ещё висит «откройте jar и нажмите…».
+    status(AUD.err ? AUD.err : "аудит: " + AUD.rep.name + " · " + AUD.ms + " мс", AUD.err ? "warn" : "");
+    return AUD.rep;
+  }
+
+  function auditRun(opt) {
+    opt = opt || {};
+    var u8 = opt.bytes || S.bytes;
+    var name = opt.name || S.name || "archive";
+    if (!u8 || !u8.length) {
+      AUD.err = "нет архива — откройте jar (Ctrl+O) или возьмите файл с диска";
+      if (opt.render !== false) show();
+      status(AUD.err, "warn");
+      return null;
+    }
+    AUD.file = name;
+    if (opt.sync) { var r = auditDo(u8, name); if (opt.render !== false) show(); return r; }
+    AUD.busy = true;
+    show();
+    setTimeout(function () { auditDo(u8, name); show(); }, 30);
+    return null;
+  }
+
+  /**
+   * Единый вход в аудит с главного экрана: показываем вкладку и сразу считаем паспорт.
+   * Вызывается и по кнопке, и после того как человек выбрал файл по той же кнопке.
+   */
+  function auditStart() {
+    AUD.tab = "risk";
+    if (S.shell !== "audit") setShell("audit"); else show();
+    auditRun();
+  }
+
+  function auditLevel(l) {
+    return l === "bad" ? "опасно" : l === "watch" ? "присмотреться" : "чисто";
+  }
+
+  // Одна строка «где лежит признак»: своя кода / чужая библиотека / островок.
+  function auditWhere(rep, at) {
+    var A = AA();
+    if (!rep || !at) return "—";
+    if (A && A.where) return A.where(rep, at);
+    return "";
+  }
+
+  function auditCounts(rep, key) {
+    var c = { own: 0, lib: 0, orphan: 0 };
+    ((rep.flags || {})[key] || []).forEach(function (h) { c[auditWhere(rep, h.at)]++; });
+    return c;
+  }
+
+  // Сколько цепляющихся признаков лежит в своём коде (а не в чужих библиотеках) —
+  // ровно та цифра, по которой человек решает, читать паспорт дальше или закрыть jar.
+  function auditOwnHits(rep) {
+    var n = 0, f = (rep || {}).flags || {}, keys = Object.keys(f);
+    keys.forEach(function (k) {
+      (f[k] || []).forEach(function (h) { if (auditWhere(rep, h.at) === "own") n++; });
+    });
+    return n;
+  }
+
+  // Первый адрес из паспорта, по которому имеет смысл прыгать: сначала свои классы с
+  // признаками, иначе любой разобранный класс. Самопроверка жмёт именно эту ссылку.
+  function auditTarget(rep) {
+    var f = (rep || {}).flags || {}, keys = Object.keys(f), i, j;
+    for (i = 0; i < keys.length; i++) {
+      for (j = 0; j < (f[keys[i]] || []).length; j++) {
+        var at = f[keys[i]][j].at;
+        if (at && /\.class$/i.test(at) && auditWhere(rep, at) === "own") return at;
+      }
+    }
+    for (i = 0; i < keys.length; i++) {
+      for (j = 0; j < (f[keys[i]] || []).length; j++) if (f[keys[i]][j].at) return f[keys[i]][j].at;
+    }
+    return ((rep.byClass || [])[0] || {}).at || "";
+  }
+
+  /**
+   * Переход к объявлению из любой строки паспорта: переключаемся в декомпилятор, открываем
+   * файл и подсвечиваем нужную строку. Для класса внутри вложенного jar честный ответ —
+   * показать сам .jar: распаковки в памяти движок не делает.
+   */
+  function auditJump(at, needle) {
+    var s = String(at || "");
+    var bang = s.indexOf("!");
+    if (bang >= 0) {
+      var host = s.slice(0, bang), inner = s.slice(bang + 1);
+      var e = S.arc && S.arc.entries.filter(function (x) { return x.name === host; })[0];
+      if (e) {
+        setShell("de");
+        pick(e);
+        toast("«" + inner + "» лежит внутри " + host.split("/").pop() + " — открыт сам вложенный jar, его хэш и вердикт в таблице", "warn");
+      } else toast("класс внутри вложенного jar " + host + " — откройте этот jar отдельным файлом", "warn");
+      return { ok: false, nested: true, at: s };
+    }
+    if (!S.arc) {
+      toast("паспорт собран с диска: чтобы перейти к классу, откройте тот же jar в декомпиляторе", "warn");
+      return { ok: false, noarc: true, at: s };
+    }
+    var hit = findEntry(s) || findEntry(s.replace(/^\/+/, ""));
+    if (!hit) {
+      hit = S.arc.entries.filter(function (x) {
+        return !x.dir && (x.name === s || /\/versions\/[^/]+\/.+$/i.test(x.name) && x.name.slice(-s.length) === s);
+      })[0];
+    }
+    if (!hit) { status("в открытом архиве нет «" + s + "»", "warn"); return { ok: false, missing: true, at: s }; }
+    setShell("de");
+    if (needle) { S.find = String(needle); var f = $("find"); if (f) f.value = S.find; }
+    pick(hit);
+    var line = revealRow(function (txt) {
+      return needle ? txt.toLowerCase().indexOf(String(needle).toLowerCase()) >= 0
+        : /\b(class|interface|enum|record)\s+/.test(txt);
+    });
+    status("переход: " + s + (line ? " · строка " + line : ""));
+    return { ok: true, at: s, line: line };
+  }
+
+  // Найти в открытом исходнике первую строку под тест и показать её.
+  function revealRow(test) {
+    var pane = $("pane");
+    if (!pane || !pane.querySelectorAll) return 0;
+    var rows = pane.querySelectorAll(".code > div");
+    for (var i = 0; i < rows.length; i++) {
+      if (test(rows[i].textContent)) {
+        rows[i].classList.add("hit");
+        try { rows[i].scrollIntoView({ block: "center" }); } catch (e) { rows[i].scrollTop = 0; }
+        (function (r) { setTimeout(function () { r.classList.remove("hit"); }, 2000); })(rows[i]);
+        return i + 1;
+      }
+    }
+    return 0;
+  }
+
+  /* ------------------------------------------------- переход по имени класса */
+
+  // Карта «имя → путь в архиве» для кликабельных имён в исходнике. Короткие имена с
+  // конфликтом выбрасываем: ссылаться на первый попавшийся класс из двух одинаковых —
+  // значит водить человека не туда.
+  function jdMap() {
+    if (S.jdmap) return S.jdmap;
+    var m = Object.create(null), dup = Object.create(null);
+    if (S.arc) {
+      classesIn(S.arc).forEach(function (e) {
+        var p = e.name.replace(/\.class$/i, "");
+        var simple = p.split("/").pop();
+        var top = simple.replace(/\$.*$/, "");
+        var dir = p.slice(0, p.length - simple.length);
+        var fq = dir ? dir.replace(/\//g, ".") + top : top;
+        [[fq, e.name], [simple, e.name], [dir + top, e.name]].forEach(function (pair) {
+          var k = pair[0], v = pair[1];
+          if (dup[k]) return;
+          if (m[k] && m[k] !== v) { delete m[k]; dup[k] = 1; return; }
+          m[k] = v;
+        });
+      });
+    }
+    S.jdmap = m;
+    return m;
+  }
+
+  /**
+   * Разметка строки исходника: имена классов из этого же архива становятся ссылками,
+   * остальное — как рисовал hl(). Строки и комментарии не трогаем: в них «Foo.Bar» —
+   * текст, а не тип.
+   */
+  function jd(line) {
+    var map = jdMap();
+    if (!map || !line || !Object.keys(map).length) return hl(line);
+    var out = "", i = 0, n = line.length;
+    while (i < n) {
+      var c = line.charAt(i);
+      if (c === "/" && line.charAt(i + 1) === "/") { out += hl(line.slice(i)); break; }
+      if (c === '"' || c === "'") {
+        var j = i + 1;
+        while (j < n) {
+          if (line.charAt(j) === "\\") { j += 2; continue; }
+          if (line.charAt(j) === c) { j++; break; }
+          j++;
+        }
+        out += hl(line.slice(i, Math.min(j, n)));
+        i = Math.min(j, n);
+        continue;
+      }
+      var m = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/.exec(line.slice(i));
+      if (m) {
+        var tok = m[0], ref = map[tok];
+        if (ref) out += '<a class="jd" href="#" data-ref="' + esc(ref) + '" title="к объявлению — ' + esc(ref) + '">' + esc(tok) + "</a>";
+        else out += kw(tok);
+        i += tok.length;
+        continue;
+      }
+      out += esc(c);
+      i++;
+    }
+    return out;
+  }
+
+  /* --------------------------------------------------------- сравнение двух jar */
+
+  // Правая половина сравнения: паспорт второго файла. Левая — уже собранный (или открытый
+  // сейчас): так «Сравнить два jar» работает и с парой «подозрительный ↔ официальный»,
+  // когда ни один из них не является архивом в декомпиляторе.
+  function auditOther(u8, name) {
+    var A = AA();
+    if (!A) return null;
+    if (!AUD.rep && S.bytes) auditDo(S.bytes, S.name || "archive");
+    if (!AUD.rep) { AUD.err = "слева нечего сравнивать — соберите паспорт первого файла"; show(); return null; }
+    var t0 = Date.now();
+    AUD.repB = A.passport(u8, name, { nested: auditCfg().nested });
+    AUD.ms = Date.now() - t0;
+    try { AUD.diff = A.diff(AUD.rep, AUD.repB); } catch (e) { AUD.err = "сравнение не вышло: " + ((e && e.message) || e); AUD.diff = null; }
+    show();
+    status(AUD.diff ? "сравнение: +" + AUD.diff.added.length + " / −" + AUD.diff.removed.length +
+      " / ~" + AUD.diff.changed.length + " классов" : AUD.err, AUD.diff && AUD.diff.added.length ? "warn" : "");
+    return AUD.diff;
+  }
+
+  function auditDiffRun(a, b) {
+    var A = AA();
+    if (!A || !a || !b) { AUD.err = "нужны оба архива"; return null; }
+    AUD.diff = A.diff(a, b);
+    AUD.repB = b;
+    show();
+    return AUD.diff;
+  }
+
+  /* ------------------------------------------------------- поиск по исходникам */
+
+  /**
+   * Медленный слой поиска: декомпилируем класс за классом и ищем по строкам исходника,
+   * плюс текст ресурсов. 4000 классов — порядка шести секунд, поэтому режем шаг по 250 мс
+   * и честно показываем прогресс: результаты появляются по ходу, а не в конце.
+   */
+  function auditScan(q) {
+    if (!S.arc) { AUD.err = "исходники есть только у открытого архива"; show(); return; }
+    var list = classesIn(S.arc);
+    var res = S.arc.entries.filter(function (e) {
+      return !e.dir && /\.(ya?ml|json|properties|txt|cfg|conf|ini|md|html?|xml|sql|toml)$/i.test(e.name);
+    });
+    var total = list.length + res.length, done = 0, low = String(q).toLowerCase();
+    var hits = [], bad = 0;
+    AUD.scan = { on: true, done: 0, total: total, q: q };
+    AUD.hits = { query: q, rows: hits, total: 0, src: true };
+    (function step() {
+      var t0 = Date.now();
+      while (done < total && Date.now() - t0 < 250) {
+        if (done < list.length) {
+          var e = list[done];
+          try {
+            var cls = R.parseClass(bytesOf(e));
+            var src = cls && cls.ok !== false ? R.decompile(cls, { source: e.name, lineNumbers: false, showSynthetic: S.opts.synth }).text : "";
+            src.split("\n").forEach(function (l, k) {
+              if (l.toLowerCase().indexOf(low) < 0) return;
+              if (hits.length < 600) hits.push({ kind: "src", at: e.name, text: l.trim().slice(0, 180), extra: "строка " + (k + 1) });
+            });
+          } catch (err) { bad++; }
+        } else {
+          var re2 = res[done - list.length];
+          try {
+            var txt = jdText(re2);
+            txt.split("\n").forEach(function (l, k) {
+              if (l.toLowerCase().indexOf(low) < 0) return;
+              if (hits.length < 600) hits.push({ kind: "res", at: re2.name, text: l.trim().slice(0, 180), extra: "строка " + (k + 1) });
+            });
+          } catch (err) { bad++; }
+        }
+        done++;
+        AUD.scan.done = done;
+      }
+      AUD.hits.total = hits.length;
+      if (auditUI) auditUI.scan();
+      prog(done / total);
+      status("искать в исходниках: просмотрено " + done + " из " + total + (bad ? " · сбоев " + bad : ""));
+      if (done < total) return setTimeout(step, 0);
+      AUD.scan.on = false;
+      prog(1);
+      if (auditUI) auditUI.scan();
+    })();
+  }
+
+  function jdText(e) {
+    try {
+      var u8 = readEntry(e);
+      if (e.text) return e.text;
+      return new TextDecoder("utf-8", { fatal: false }).decode(u8);
+    } catch (err) { return ""; }
+  }
+
+  /* ------------------------------------------------------------------- экран */
+
+  function auditView(pane) {
+    var A = AA();
+    var box = el("section", "audit");
+    box.appendChild(el("h2", null, "Аудит jar"));
+
+    // Про один архив здесь два разных вопроса: «опасно ли» и «хорошо ли написано».
+    // Четвёртой оболочки в доке ради этого не появляется — переключение этой полосой.
+    var tabs = el("div", "atabs");
+    [["risk", "Вредоносный код", "паспорт: хэши, сетевые вызовы, exec, подозрительные строки, сравнение двух jar"],
+    ["quality", "Качество", "разбор кода: 68 правил в девяти категориях, профиль счёта и сравнение jar"]]
+      .forEach(function (t) {
+        var b = el("button", "atab" + (AUD.tab === t[0] ? " active" : ""), t[1]);
+        b.title = t[2];
+        b.onclick = function () { if (AUD.tab !== t[0]) { AUD.tab = t[0]; show(); } };
+        tabs.appendChild(b);
+      });
+    box.appendChild(tabs);
+
+    if (AUD.tab === "quality") {
+      box.appendChild(el("p", "anote",
+        "Разбор без запуска: читаем plugin.yml, конфиг, ресурсы и байткод своих классов, прогоняем " +
+        "68 правил в девяти категориях и считаем от них балл. Профиль счёта можно сменить, " +
+        "категорию — выключить плиткой, а несколько jar — сравнить таблицей. Балл говорит про то, как плагин написан, " +
+        "а не про то, вредит ли он серверу — за этим на соседнюю вкладку."));
+      qualityView(box);
+      pane.appendChild(box);
+      return;
+    }
+
+    box.appendChild(el("p", "anote",
+      "Паспорт плагина без запуска: sha256 всех файлов внутри, списки сетевых вызовов, exec, " +
+      "подозрительных строк и адресов, плюс сравнение двух архивов по классам. Балл — это " +
+      "подсказка, а не приговор: читаем пул констант и ресурсы, байткод не исполняем."));
+
+    if (!A) {
+      box.appendChild(el("div", "note bad", "Модуль аудита не загрузился — вкладка не работает."));
+      pane.appendChild(box);
+      return;
+    }
+
+    // --- полоса действий
+    var bar = el("div", "abar");
+    var bRun = el("button", "btn glass abtn", "Паспорт");
+    bRun.title = "разобрать открытый архив по классам и ресурсам";
+    bRun.onclick = function () { auditRun(); };
+    var bFile = el("button", "btn glass abtn", "Jar с диска");
+    bFile.title = "взять файл проводником и построить паспорт, не трогая открытый архив";
+    bFile.onclick = function () { var f = $("auditFile"); if (f) f.click(); };
+    var bCmp = el("button", "btn glass abtn", "Сравнить два jar");
+    bCmp.title = "второй файл слева от него — тот, с чем сравниваем";
+    bCmp.onclick = function () { var f = $("auditFile2"); if (f) f.click(); };
+    var bMd = el("button", "btn glass abtn", "Отчёт .md");
+    bMd.title = "markdown с хэшами — вставить в баг-репорт или в чат";
+    bMd.onclick = function () { auditExport("md"); };
+    var bJs = el("button", "btn glass abtn", "Отчёт .json");
+    bJs.title = "машина-читаемый дамп: те же данные, что на экране";
+    bJs.onclick = function () { auditExport("json"); };
+    [bRun, bFile, bCmp, bMd, bJs].forEach(function (b) { b.disabled = !!AUD.busy; bar.appendChild(b); });
+    bMd.disabled = bJs.disabled = !AUD.rep;
+
+    var nest = el("label", "acheck");
+    var nsel = el("select");
+    nsel.className = "anest";
+    [["0", "вложенные jar: не читать"], ["1", "вложенные jar: хэш и вердикт"], ["2", "вложенные jar: разбирать вглубь"]]
+      .forEach(function (o) { var e = el("option", null, o[1]); e.value = o[0]; nsel.appendChild(e); });
+    nsel.value = String(auditCfg().nested);
+    nsel.onchange = function () { auditCfg({ nested: nsel.value }); status("глубина вложенных jar: " + nsel.value); };
+    nest.appendChild(nsel);
+    bar.appendChild(nest);
+
+    var srcw = el("label", "acheck");
+    var srci = el("input"); srci.type = "checkbox"; srci.checked = !!auditCfg().src;
+    srci.onchange = function () { auditCfg({ src: srci.checked }); status(srci.checked ? "поиск будет читать восстановленный исходник" : "поиск только по пулу констант — быстрее"); };
+    srcw.appendChild(srci); srcw.appendChild(el("span", null, "искать в исходниках"));
+    bar.appendChild(srcw);
+
+    var meta = el("span", "ameta");
+    meta.textContent = AUD.rep
+      ? pl(AUD.rep.classes, "класс", "класса", "классов") + " · " + kb(AUD.rep.size) + " · " + AUD.ms + " мс"
+      : S.arc ? "архив открыт — нажмите «Паспорт»" : "архива нет";
+    bar.appendChild(meta);
+    box.appendChild(bar);
+
+    if (AUD.err) box.appendChild(el("div", "note bad", AUD.err));
+    if (AUD.busy) {
+      box.appendChild(el("div", "note", "читаю архив и пулы констант … большой jar считает несколько секунд"));
+      pane.appendChild(box);
+      auditUI = { scan: function () { } };
+      return;
+    }
+
+    var rep = AUD.rep;
+    if (!rep) {
+      box.appendChild(el("div", "note",
+        "Откройте jar (Ctrl+O) и нажмите «Паспорт», либо возьмите файл кнопкой «Jar с диска». " +
+        "Сравнение: «Сравнить два jar» — текущий архив слева, файл справа от него."));
+      pane.appendChild(box);
+      auditUI = { scan: function () { } };
+      return;
+    }
+
+    // --- вердикт
+    var v = rep.verdict || { level: "ok", score: 0, reasons: [], caps: 0, evid: 0 };
+    var ver = el("div", "averdict a" + v.level);
+    var lv = el("div", "alevel");
+    lv.appendChild(el("span", "atag atag-" + v.level, auditLevel(v.level)));
+    lv.appendChild(el("b", "ascore", String(v.score)));
+    lv.appendChild(el("span", "asub", " из 100+ · возможности " + (v.caps || 0) + " + доказательства " + (v.evid || 0)));
+    ver.appendChild(lv);
+    var ul = el("ul", "areasons");
+    (v.reasons || []).forEach(function (r) {
+      var li = el("li", null, r);
+      var m = /([A-Za-z0-9_.$/-]+\.class)/.exec(r);
+      if (m) {
+        var a = el("button", "alink", "к классу");
+        a.onclick = function () { auditJump(m[1], ""); };
+        li.appendChild(a);
+      }
+      ul.appendChild(li);
+    });
+    if (!(v.reasons || []).length) ul.appendChild(el("li", "aempty", "признаков нет — но это не гарантия чистоты: байткод не исполняется"));
+    ver.appendChild(ul);
+    box.appendChild(ver);
+
+    // --- кто файл
+    var idn = el("table", "t");
+    idn.appendChild(tr(null, ["поле", "значение"]));
+    (function () {
+      var p = rep.plugin || rep.velocity || rep.bungee || {};
+      [["файл", rep.name + " · " + kb(rep.size)],
+      ["sha256", rep.sha256],
+      ["записей / классов", rep.entries + " / " + rep.classes + (rep.skipped ? " · пропущено " + rep.skipped : "")],
+      ["тип", p.main ? (rep.plugin ? "plugin.yml (Bukkit)" : rep.velocity ? "velocity-plugin.json" : "bungee.yml") : (rep.manifest && rep.manifest["Main-Class"] ? "обычный jar с Main-Class" : "не плагин Bukkit")],
+      ["имя / версия", (p.name || "?") + " · " + (p.version || "?")],
+      ["главный класс", p.main || (rep.manifest && rep.manifest["Main-Class"]) || "—"],
+      ["api-version", p["api-version"] || p.api_version || "—"],
+      ["своё пространство", rep.own || "—"],
+      ["островки классов", (rep.orphans || []).length ? (rep.orphans || []).length + " — вне своего пакета" : "нет"],
+      ["разобрал движок", String(rep.parsedWith || "")]].forEach(function (row) {
+        idn.appendChild(tr(null, [row[0], row[1]], "mono"));
+      });
+    })();
+    box.appendChild(cardWith("файл", idn));
+
+    // --- признаки
+    var keys = Object.keys(rep.flags || {});
+    var tf = el("table", "t");
+    tf.appendChild(tr(null, ["вид", "что это", "всего", "в своей кодовой базе", "" ]));
+    keys.forEach(function (k) {
+      var list = rep.flags[k] || [], c = auditCounts(rep, k);
+      var r = el("tr", AUD.open === k ? "on" : null);
+      r.appendChild(el("td", "mono ak", k));
+      r.appendChild(el("td", null, (A.RISK.filter(function (x) { return x.key === k; })[0] || {}).title || k));
+      r.appendChild(el("td", "mono", String(list.length)));
+      r.appendChild(el("td", "mono", "своё " + c.own + " · остров " + c.orphan + " · библиотеки " + c.lib));
+      var td = el("td");
+      var b = el("button", "alink", AUD.open === k ? "скрыть" : "показать");
+      b.onclick = function () { AUD.open = AUD.open === k ? "" : k; show(); };
+      td.appendChild(b);
+      r.appendChild(td);
+      tf.appendChild(r);
+    });
+    box.appendChild(cardWith("признаки · " + pl(keys.length, "вид", "вида", "видов"), tf));
+    if (AUD.open && (rep.flags[AUD.open] || []).length) {
+      var th = el("table", "t");
+      th.appendChild(tr(null, ["класс", "откуда видно", "где лежит"]));
+      (rep.flags[AUD.open] || []).slice(0, auditCfg().lib ? 4000 : 400).forEach(function (h) {
+        var r = el("tr");
+        var c1 = el("td", "mono");
+        var a = el("button", "alink amono", h.at);
+        a.title = "открыть класс и подсветить " + h.how;
+        a.onclick = function () { auditJump(h.at, h.how); };
+        c1.appendChild(a);
+        r.appendChild(c1);
+        r.appendChild(el("td", "mono", h.how));
+        r.appendChild(el("td", null, auditWhere(rep, h.at) === "own" ? "свой код" : auditWhere(rep, h.at) === "orphan" ? "островок вне своего пакета" : "библиотека"));
+        th.appendChild(r);
+      });
+      box.appendChild(cardWith("признаки · " + AUD.open + " · " + (rep.flags[AUD.open] || []).length, th));
+    }
+
+    // --- адреса, base64, ссылки
+    if ((rep.ioc || []).length) {
+      var ti = el("table", "t");
+      ti.appendChild(tr(null, ["метка", "насколько серьёзно", "что нашли", "где"]));
+      rep.ioc.slice(0, 300).forEach(function (x) {
+        var r = el("tr");
+        r.appendChild(el("td", "mono", x.tag));
+        r.appendChild(el("td", null, x.level === "bad" ? "красный флаг" : x.level === "watch" ? "на заметку" : "фон"));
+        var c = el("td", "mono");
+        c.appendChild(el("span", "aclip", x.hit));
+        r.appendChild(c);
+        var cd = el("td");
+        if (x.at) { var b2 = el("button", "alink", "открыть"); b2.onclick = function () { auditJump(x.at, x.hit); }; cd.appendChild(b2); }
+        r.appendChild(cd);
+        ti.appendChild(r);
+      });
+      box.appendChild(cardWith("адреса и метки извне · " + rep.ioc.length, ti));
+    }
+    if ((rep.b64 || []).length) {
+      var tb = el("table", "t");
+      tb.appendChild(tr(null, ["в пуле", "распаковывается в", "метки"]));
+      rep.b64.slice(0, 120).forEach(function (x) {
+        var r = el("tr");
+        r.appendChild(el("td", "mono", x.b64 + (x.b64.length >= 64 ? "…" : "")));
+        var c = el("td", "mono aclip", x.decoded);
+        r.appendChild(c);
+        r.appendChild(el("td", "mono", (x.ioc || []).join(", ") || "—"));
+        tb.appendChild(r);
+      });
+      box.appendChild(cardWith("base64 · " + rep.b64.length + " (прямые ссылки — так прячут дроппер)", tb));
+    }
+    if ((rep.urls || []).length) {
+      var tu = el("table", "t");
+      tu.appendChild(tr(null, ["ссылка", "класс"]));
+      rep.urls.slice(0, 200).forEach(function (x) {
+        var r = el("tr");
+        r.appendChild(el("td", "mono aclip", x.url || String(x)));
+        var c = el("td");
+        var b3 = el("button", "alink amono", x.at || "");
+        b3.onclick = function () { auditJump(x.at, x.url); };
+        c.appendChild(b3);
+        r.appendChild(c);
+        tu.appendChild(r);
+      });
+      box.appendChild(cardWith("ссылки из классов · " + rep.urls.length, tu));
+    }
+
+    // --- вложенные jar, нативные, подписи, крючки
+    if ((rep.nested || []).length) {
+      var tn = el("table", "t");
+      tn.appendChild(tr(null, ["путь", "размер", "sha256", "вердикт", ""]));
+      rep.nested.forEach(function (n) {
+        var r = el("tr");
+        var c0 = el("td", "mono");
+        var b4 = el("button", "alink amono", n.at);
+        b4.onclick = function () { auditJump(n.at, ""); };
+        c0.appendChild(b4);
+        r.appendChild(c0);
+        r.appendChild(el("td", "mono", kb(n.size || 0)));
+        r.appendChild(el("td", "mono aclip", n.sha256));
+        r.appendChild(el("td", null, auditLevel((n.verdict || {}).level || "ok") + " · " + ((n.verdict || {}).score || 0)));
+        var c5 = el("td");
+        if ((n.verdict || {}).level === "bad") {
+          var b5 = el("button", "alink", "раскрыть");
+          b5.onclick = function () { AUD.open = "nested:" + n.at; show(); };
+          c5.appendChild(b5);
+        }
+        r.appendChild(c5);
+        tn.appendChild(r);
+      });
+      box.appendChild(cardWith("jar внутри · " + rep.nested.length + " (у каждого свой хэш — сверяйте с официальным)", tn));
+      var deep = Object.keys(AUD).length && AUD.open.indexOf("nested:") === 0 ? rep.nested.filter(function (n) { return n.at === AUD.open.slice(7); })[0] : null;
+      if (deep) {
+        var td2 = el("table", "t");
+        td2.appendChild(tr(null, ["класс", "признаки"]));
+        (deep.byClass || []).slice(0, 200).forEach(function (c) {
+          if (!(c.keys || []).length) return;
+          td2.appendChild(tr(null, [c.at, c.keys.join(", ") + ((c.refs || []).length ? " · ссылок " + c.refs.length : "")], "mono"));
+        });
+        box.appendChild(cardWith("содержимое " + deep.at, td2));
+      }
+    }
+    if ((rep.natives || []).length) {
+      var tv = el("table", "t");
+      tv.appendChild(tr(null, ["файл", "размер", "sha256"]));
+      rep.natives.slice(0, 200).forEach(function (x) {
+        tv.appendChild(tr(null, [x.at, kb(x.size || 0), x.sha256 || ""], "mono"));
+      });
+      box.appendChild(cardWith("нативные библиотеки · " + rep.natives.length + " (логику надо читать в dll — здесь её нет)", tv));
+    }
+    if (rep.signed && (rep.signed.blocks || []).length) {
+      var ts = el("table", "t");
+      ts.appendChild(tr(null, ["блок подписи", "статус"]));
+      rep.signed.blocks.forEach(function (x) { ts.appendChild(tr(null, [x.name || x.at || String(x), x.ok === false ? "подпись не сходится" : "есть"], "mono")); });
+      box.appendChild(cardWith("подписи jar", ts));
+      box.appendChild(el("div", "note warn",
+        "Подписанный jar, где подпись «не сходится», и есть признак подмены: править класс в " +
+        "залитом на rscripts/vmarket jar нельзя именно поэтому."));
+    }
+    if ((rep.boot || []).length) {
+      var tboot = el("table", "t");
+      tboot.appendChild(tr(null, ["что", "почему важно"]));
+      rep.boot.forEach(function (b) { tboot.appendChild(tr(null, [b.what, b.why], "mono")); });
+      box.appendChild(cardWith("точки входа и крючки · " + rep.boot.length, tboot));
+    }
+    if ((rep.errors || []).length) {
+      box.appendChild(el("div", "note warn", "Разбор прошёл не весь: " + rep.errors.slice(0, 8).join(" · ")));
+    }
+
+    // --- сравнение
+    box.appendChild(auditDiffCard());
+
+    // --- поиск
+    box.appendChild(auditSearchCard());
+
+    var blind = el("div", "note ablind");
+    blind.innerHTML = "<b>Чего я не вижу.</b> Байткод не исполняется: строки, собранные из частей, " +
+      "и адрес, прилетевший с сервера, остаются невидимыми. Нет строк из самих dll, нет " +
+      "поведения при первой загрузке. Паспорт — это «где искать», а не «виноват».";
+    box.appendChild(blind);
+
+    pane.appendChild(box);
+    auditUI = {
+      scan: function () {
+        var n = box.querySelector(".ascan");
+        if (n && AUD.scan) n.textContent = "просеяно " + AUD.scan.done + " из " + AUD.scan.total + " · найдено " + (AUD.hits ? AUD.hits.rows.length : 0);
+      },
+    };
+  }
+
+  function auditDiffCard() {
+    var box = el("div", "card adiff");
+    box.appendChild(el("h4", null, "сравнение двух архивов"));
+    if (!AUD.diff) {
+      box.appendChild(el("p", "anote",
+        "Кнопка «Сравнить два jar» берёт открытый архив слева и файл справа. Так видно, что " +
+        "в подделке три лишних класса и появился shell, а остальное — байт в байт оригинал."));
+      return box;
+    }
+    var d = AUD.diff;
+    var ul = el("ul", "areasons");
+    (d.summary || []).forEach(function (s) { ul.appendChild(el("li", null, s)); });
+    box.appendChild(ul);
+    var t = el("table", "t");
+    t.appendChild(tr(null, ["запись", "статус", "детали"]));
+    d.added.slice(0, 200).forEach(function (x) {
+      var r = el("tr");
+      var c = el("td", "mono");
+      var b = el("button", "alink amono", x.at);
+      b.onclick = function () { auditJump(x.at, ""); };
+      c.appendChild(b);
+      r.appendChild(c);
+      r.appendChild(el("td", null, "только во втором"));
+      r.appendChild(el("td", "mono", ((x.keys || []).join(", ") || "без признаков") + " · " + kb(x.size || 0)));
+      t.appendChild(r);
+    });
+    d.removed.slice(0, 100).forEach(function (x) {
+      var r = el("tr");
+      r.appendChild(el("td", "mono", x.at));
+      r.appendChild(el("td", null, "только в первом"));
+      r.appendChild(el("td", "mono", "исчез код"));
+      t.appendChild(r);
+    });
+    d.changed.slice(0, 100).forEach(function (x) {
+      var r = el("tr");
+      var c = el("td", "mono");
+      var b = el("button", "alink amono", x.at);
+      b.onclick = function () { auditJump(x.at, ""); };
+      c.appendChild(b);
+      r.appendChild(c);
+      r.appendChild(el("td", null, "изменён"));
+      r.appendChild(el("td", "mono", (x.delta > 0 ? "+" : "") + x.delta + " Б" +
+        ((x.strings && x.strings.added || []).length ? " · строк +" + x.strings.added.length : "") +
+        ((x.keys && x.keys.added || []).length ? " · новые признаки: " + x.keys.added.join(", ") : "")));
+      t.appendChild(r);
+    });
+    box.appendChild(t);
+    box.appendChild(el("p", "anh",
+      "Слева: " + (AUD.rep || {}).name + " · " + ((AUD.rep || {}).sha256 || "").slice(0, 16) + "…   " +
+      "Справа: " + (AUD.repB || {}).name + " · " + ((AUD.repB || {}).sha256 || "").slice(0, 16) + "…" +
+      (d.identicalBytes ? " — это один и тот же файл" : "")));
+    var bmd = el("button", "btn glass", "Дифф в .md");
+    bmd.onclick = function () { download((AUD.rep ? AUD.rep.name.replace(/\.[^.]+$/, "") : "diff") + "-diff.md", AA().diffMarkdown(AUD.diff), "text/markdown;charset=utf-8"); status("дифф сохранён"); };
+    box.appendChild(bmd);
+    return box;
+  }
+
+  function auditSearchCard() {
+    var box = el("div", "card asearch");
+    box.appendChild(el("h4", null, "поиск по всему архиву"));
+    var row = el("div", "asrow");
+    var inp = el("input");
+    inp.type = "text"; inp.className = "ainp mono"; inp.placeholder = "webhookUrl, javaw.exe, Socket.connect, /run\\(.*cmd/i";
+    inp.value = AUD.query || "";
+    inp.title = "две буквы минимум; /регэксп//i — регуляркой";
+    var b = el("button", "btn glass", "Искать");
+    var go = function () {
+      AUD.query = inp.value;
+      var q = AUD.query;
+      if (q.length < 2) { AUD.hits = { query: q, need: "2 символа", rows: [], total: 0 }; show(); return; }
+      if (!AUD.rep) { AUD.err = "сначала соберите паспорт"; show(); return; }
+      var base = AA().search(AUD.rows || [], q, 300);
+      AUD.hits = base;
+      AUD.err = "";
+      show();
+      if (auditCfg().src && S.arc) auditScan(q);
+      status("поиск: " + base.total + " совпадений в пулах и ресурсах" + (auditCfg().src ? " · добавляю исходники" : ""));
+    };
+    b.onclick = go;
+    inp.onkeydown = function (e) { if (e.key === "Enter") go(); };
+    row.appendChild(inp); row.appendChild(b);
+    var cnt = el("span", "anh acnt", AUD.hits ? pl(AUD.hits.total, "совпадение", "совпадения", "совпадений") : "");
+    row.appendChild(cnt);
+    box.appendChild(row);
+    box.appendChild(el("span", "anh ascan", AUD.scan && AUD.scan.on ? "считаю…" : ""));
+    if (AUD.hits && AUD.hits.need) box.appendChild(el("p", "anh", "нужно " + AUD.hits.need));
+    if (AUD.hits && AUD.hits.rows && AUD.hits.rows.length) {
+      var t = el("table", "t");
+      t.appendChild(tr(null, ["что", "где", "фрагмент"]));
+      AUD.hits.rows.slice(0, 300).forEach(function (x) {
+        var r = el("tr");
+        r.appendChild(el("td", null, x.kind));
+        var c = el("td", "mono");
+        var a = el("button", "alink amono", x.at || (x.jar || ""));
+        a.onclick = function () { auditJump(x.at, x.mark || x.text); };
+        c.appendChild(a);
+        r.appendChild(c);
+        r.appendChild(el("td", "mono aclip", (x.mark || x.text || "").slice(0, 140)));
+        t.appendChild(r);
+      });
+      box.appendChild(t);
+      if (AUD.hits.total > 300) box.appendChild(el("p", "anh", "показаны первые 300 из " + AUD.hits.total));
+    } else if (AUD.hits && !AUD.hits.need) {
+      box.appendChild(el("p", "anh", "ничего — в пулах констант и ресурсах такого нет"));
+    }
+    return box;
+  }
+
+  function auditExport(kind) {
+    var A = AA();
+    if (!AUD.rep) { status("сначала соберите паспорт", "warn"); return; }
+    if (kind === "json") {
+      var dump = JSON.parse(JSON.stringify(AUD.rep));
+      dump.exportedAt = new Date().toISOString();
+      dump.engine = (root.RuinDE || {}).version || "";
+      download(AUD.rep.name.replace(/\.[^.]+$/, "") + "-audit.json", JSON.stringify(dump, null, 1), "application/json;charset=utf-8");
+    } else {
+      download(AUD.rep.name.replace(/\.[^.]+$/, "") + "-audit.md", A.toMarkdown(AUD.rep), "text/markdown;charset=utf-8");
+    }
+    status("отчёт сохранён: " + kind);
+  }
+
+  /* ==================================================================== *
+   * РАЗБОР ПЛАГИНА НА КАЧЕСТВО (src/quality.js)
+   * --------------------------------------------------------------------
+   * Вторая вкладка страницы «Аудит»: «опасно?» и «хорошо ли написано» — два
+   * вопроса про один архив, поэтому экран один и четвёртой оболочки в доке не
+   * появляется. Балл считается как среднее шести категорий минус штраф за
+   * ошибки: если просто вычитать все находки, обычный плагин получает 40 из
+   * 100, и цифра перестаёт что-то значить. Прогон на экране идёт ровно через
+   * review() — тот же путь, что в тестах и в самопроверке; отдельной «быстрой»
+   * ветки, которую никто не проверял, здесь намеренно нет.
+   * ==================================================================== */
+
+  var QU = {
+    rep: null, busy: false, err: "", ms: 0, file: "", open: "", query: "", lvl: "",
+    // Профиль и набор категорий — это настройки: открыл вкладку, увидел тот же режим,
+    // что и в прошлый раз. hist — разборы текущей сессии: оттуда и таблица сравнения,
+    // и «вернуться к предыдущему jar».
+    profile: "normal", cats: null, bytes: null, hist: [],
+  };
+
+  function QQ() { return root.RuinQuality; }
+
+  function qLevel(l) {
+    return l === "bad" ? "ошибка" : l === "warn" ? "замечание" : l === "ok" ? "чисто" : "справка";
+  }
+
+  /**
+   * Профиль и категории доводим до того, что знает движок: чужое имя берём как «обычный»,
+   * «всё включено» и «ничего не включено» — это null, а не пустой список (пустой выбор
+   * движок трактует как суд по всем категориям, и балл не должен зависеть от порядка кликов).
+   */
+  function qSync() {
+    var Q = QQ();
+    if (!Q) return;
+    if (!Q.PROFILE_BY_ID || !Q.PROFILE_BY_ID[QU.profile]) QU.profile = "normal";
+    if (!QU.cats) return;
+    var map = {}, n = 0;
+    (Q.CATS || []).forEach(function (c) { map[c.id] = QU.cats[c.id] === 0 ? 0 : 1; n += map[c.id]; });
+    QU.cats = (n && n < (Q.CATS || []).length) ? map : null;
+  }
+
+  function qOpts() {
+    qSync();
+    var o = { profile: QU.profile };
+    if (QU.cats) o.cats = QU.cats;
+    return o;
+  }
+
+  function qLoadCfg() {
+    var q = CFG.qual;
+    if (!q || typeof q !== "object") return;
+    if (typeof q.profile === "string") QU.profile = q.profile;
+    if (q.cats && typeof q.cats === "object" && !Array.isArray(q.cats)) {
+      var m = {};
+      Object.keys(q.cats).forEach(function (k) { m[k] = q.cats[k] ? 1 : 0; });
+      QU.cats = m;
+    }
+    qSync();
+  }
+
+  function qSaveCfg() {
+    CFG.qual = { profile: QU.profile, cats: QU.cats || {} };
+    saveCfg();
+  }
+
+  /** Ядро: синхронный проход по архиву. sync нужен --selftest, без таймеров. */
+  function qualityDo(u8, name, opt) {
+    var Q = QQ();
+    QU.busy = false;
+    if (!Q) { QU.err = "модуль quality.js не загрузился"; QU.rep = null; return null; }
+    QU.err = "";
+    var t0 = Date.now();
+    try {
+      QU.rep = Q.review(u8, name, opt || qOpts());
+      QU.file = name;
+      QU.bytes = u8;
+      QU.ms = Date.now() - t0;
+      QU.rep.tookMs = QU.ms;
+      qRemember(QU.rep, u8, QU.ms);
+    } catch (e) {
+      QU.rep = null;
+      QU.err = "разбор не собрался: " + ((e && e.message) || e);
+      QU.ms = Date.now() - t0;
+    }
+    status(QU.err ? QU.err
+      : "качество: " + QU.rep.name + " · " + QU.rep.score.toFixed(1) + " из 100 (" + QU.rep.grade +
+      ") · " + ((QU.rep.profile || {}).title || "обычный") +
+      " · " + pl(QU.rep.stats.classes, "класс", "класса", "классов") + " · " + QU.ms + " мс",
+      QU.err ? "warn" : "");
+    return QU.rep;
+  }
+
+  /**
+   * Один разбор на архив, свежие — первыми. Байты держим только для небольших файлов и
+   * только у последних шести: иначе «сравнить десяток jar» съедал бы память открытого
+   * проекта, а без байтов пересчёт профиля невозможен — это честно сказано в подсказке.
+   */
+  function qRemember(rep, u8, ms) {
+    var key = String(rep.name || "?") + "@" + (rep.size || 0);
+    for (var i = 0; i < QU.hist.length; i++) if (QU.hist[i].key === key) QU.hist.splice(i, 1);
+    QU.hist.unshift({
+      key: key, name: rep.name, at: Date.now(), ms: ms, rep: rep,
+      bytes: (rep.size || 0) < 24 * 1024 * 1024 ? u8 : null,
+    });
+    while (QU.hist.length > 12) QU.hist.pop();
+    for (var k = 6; k < QU.hist.length; k++) QU.hist[k].bytes = null;
+  }
+
+  /** Тот же архив, другой профиль: пересчёт без повторного чтения диска. */
+  function qRescore() {
+    var Q = QQ();
+    if (!Q || !QU.rep) return null;
+    var src = QU.bytes, name = QU.file || "archive";
+    for (var i = 0; i < QU.hist.length; i++) {
+      if (QU.hist[i].rep !== QU.rep) continue;
+      if (!QU.hist[i].bytes) break;
+      src = QU.hist[i].bytes; name = QU.hist[i].name;
+      break;
+    }
+    if (!src) {
+      status("профиль применится к следующему разбору: байты этого архива не держим в памяти", "warn");
+      return null;
+    }
+    return qualityDo(src, name);
+  }
+
+  function qProfilePick(id) {
+    var Q = QQ();
+    if (!Q || !Q.PROFILE_BY_ID[id]) return;
+    QU.profile = id;
+    qSaveCfg();
+    qRescore();
+    show();
+  }
+
+  function qCatToggle(cat) {
+    var Q = QQ();
+    if (!Q) return;
+    var map = {};
+    (Q.CATS || []).forEach(function (c) { map[c.id] = !QU.cats || QU.cats[c.id] !== 0 ? 1 : 0; });
+    if (map[cat] == null) return;
+    map[cat] = map[cat] ? 0 : 1;
+    QU.cats = map;
+    qSync();
+    qSaveCfg();
+    qRescore();
+    show();
+  }
+
+  /** Сравнение строится из разборов сессии: цифры в таблице обязаны быть теми же, что показаны выше. */
+  function qCmp() {
+    var Q = QQ();
+    if (!Q || QU.hist.length < 2) return null;
+    return Q.compare(QU.hist.map(function (h) { return h.rep; }));
+  }
+
+  function qCmpExport() {
+    var Q = QQ(), cmp = qCmp();
+    if (!Q || !cmp) { status("нужно минимум два разбора — «Сравнить jar» берёт несколько файлов сразу", "warn"); return; }
+    download("ruin-quality-cmp.md", Q.compareMarkdown(cmp), "text/markdown;charset=utf-8");
+    status("сравнение сохранено: " + cmp.rows.length + " архива, разброс " + cmp.spread);
+  }
+
+  function qHistoryDrop(i) {
+    var h = QU.hist[i];
+    if (!h) return;
+    if (QU.rep === h.rep) {
+      QU.hist.splice(i, 1);
+      QU.rep = QU.hist.length ? QU.hist[0].rep : null;
+      QU.bytes = QU.hist.length ? QU.hist[0].bytes : null;
+      QU.file = QU.rep ? QU.rep.name : "";
+      QU.ms = QU.rep ? QU.hist[0].ms : 0;
+    } else QU.hist.splice(i, 1);
+    show();
+  }
+
+  /** «Сравнить jar»: читаем выбранные файлы по очереди, каждый — своим разбором в историю. */
+  function qualityFiles(files) {
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) return;
+    AUD.tab = "quality";
+    if (S.shell !== "audit") setShell("audit"); else show();
+    var i = 0;
+    status("читаю " + pl(list.length, "архив", "архива", "архивов") + " …");
+    (function next() {
+      if (i >= list.length) {
+        show();
+        var cmp = qCmp();
+        status(cmp ? "сравнение: " + cmp.rows.length + " архива · лучше " + cmp.best + ", хуже " + cmp.worst
+          : "разобрано: " + pl(list.length, "архив", "архива", "архивов"));
+        return;
+      }
+      var f = list[i++];
+      f.arrayBuffer().then(function (buf) {
+        qualityDo(new Uint8Array(buf), f.name);
+        show();
+        next();
+      }, function (e) {
+        QU.err = f.name + " не читается: " + ((e && e.message) || e);
+        show();
+        next();
+      });
+    })();
+  }
+
+  function qualityRun(opt) {
+    opt = opt || {};
+    var u8 = opt.bytes || S.bytes;
+    var name = opt.name || S.name || "archive";
+    if (!u8 || !u8.length) {
+      QU.err = "нет архива — откройте jar (Ctrl+O) или возьмите файл кнопкой «Jar с диска»";
+      if (opt.render !== false) show();
+      status(QU.err, "warn");
+      return null;
+    }
+    if (opt.sync) { var r = qualityDo(u8, name); if (opt.render !== false) show(); return r; }
+    QU.busy = true;
+    show();
+    setTimeout(function () { qualityDo(u8, name); show(); }, 30);
+    return null;
+  }
+
+  /** Вход с главного экрана и по Alt+Q: страница «Аудит», но вкладка «Качество». */
+  function qualityStart() {
+    AUD.tab = "quality";
+    if (S.shell !== "audit") setShell("audit"); else show();
+    qualityRun();
+  }
+
+  /**
+   * Alt+Q: та же страница «Аудит», но сразу с вкладкой «Качество». Второе нажатие
+   * возвращает паспорт — искать переключатель руками не нужно.
+   */
+  function qualityHotkey() {
+    if (S.shell === "audit" && AUD.tab === "quality") { AUD.tab = "risk"; show(); return; }
+    AUD.tab = "quality";
+    if (S.shell !== "audit") setShell("audit"); else show();
+    if (!QU.rep) qualityRun();
+  }
+
+  function qualityExport(kind) {
+    var Q = QQ();
+    if (!QU.rep) { status("сначала разберите jar", "warn"); return; }
+    var stem = String(QU.rep.name || "jar").replace(/\.[^.]+$/, "");
+    if (kind === "json") {
+      var dump = JSON.parse(JSON.stringify(QU.rep));
+      dump.exportedAt = new Date().toISOString();
+      dump.engine = (root.RuinDE || {}).version || "";
+      download(stem + "-quality.json", JSON.stringify(dump, null, 1), "application/json;charset=utf-8");
+    } else {
+      download(stem + "-quality.md", Q.toMarkdown(QU.rep), "text/markdown;charset=utf-8");
+    }
+    status("отчёт сохранён: " + kind);
+  }
+
+  // Одно и то же правило в двенадцати местах — это одна строка с «×12», а не
+  // двенадцать строк, из-за которых список невозможно прочитать.
+  function qGroup(rep, query, lvl) {
+    var needle = String(query || "").toLowerCase(), by = {}, order = [];
+    (rep.findings || []).forEach(function (f) {
+      if (lvl && f.level !== lvl) return;
+      if (needle && (String(f.rule) + " " + f.title + " " + f.at + " " + f.text + " " + f.extra).toLowerCase().indexOf(needle) < 0) return;
+      var g = by[f.rule];
+      if (!g) {
+        g = by[f.rule] = { rule: f.rule, title: f.title, level: f.level, cat: f.cat, why: f.why, fix: f.fix, items: [], n: 0, nos: 0 };
+        order.push(g);
+      }
+      g.items.push(f);
+      g.n += f.n || 1;
+      if (f.noScore) g.nos++;
+    });
+    order.forEach(function (g) { g.off = g.nos === g.items.length ? 1 : 0; });
+    var w = { bad: 0, warn: 1, info: 2 };
+    order.sort(function (a, b) {
+      return (w[a.level] - w[b.level]) || (b.n - a.n) || String(a.rule).localeCompare(String(b.rule));
+    });
+    return order;
+  }
+
+  // Адрес в списке короткая: «GuiListener.class:88», а не путь с именем jar.
+  // Полный путь остаётся в title и в отчёте, и по нему же идёт переход.
+  function qAt(at) {
+    var s = String(at || "").replace(/^.*!/, "");
+    var m = /^(?:.*\/)?([^/]+)$/.exec(s);
+    return m ? m[1] : (s || "—");
+  }
+
+  function qLink(parent, at) {
+    var b = el("button", "alink amono", qAt(at));
+    b.title = String(at || "");
+    b.onclick = function () { auditJump(at, ""); };
+    parent.appendChild(b);
+    return b;
+  }
+
+  /* ---------------------------------------------------------------- дашборд */
+
+  /*
+   * Кольцо и радар нарисованы svg, и цвет у них несёт класс, а не атрибут:
+   * var(--good) внутри stroke="…" браузер не раскрывает, а в CSS-правиле
+   * раскрывает — только так подсветка следует за темой пользователя.
+   */
+  var SVGNS = "http://www.w3.org/2000/svg";
+
+  function sv(tag, at, cls) {
+    var n = document.createElementNS(SVGNS, tag);
+    if (at) Object.keys(at).forEach(function (k) { n.setAttribute(k, at[k]); });
+    if (cls) n.setAttribute("class", cls);
+    return n;
+  }
+
+  function svText(x, y, s, cls, anchor) {
+    var t = sv("text", { x: x.toFixed(1), y: y.toFixed(1), "text-anchor": anchor || "middle" }, cls);
+    t.textContent = s;
+    return t;
+  }
+
+  // Полоса баллов та же, что у шкал категорий: a — чисто, d — плохо.
+  function band(v) { return v >= 90 ? "a" : v >= 75 ? "b" : v >= 55 ? "c" : "d"; }
+
+  function qRing(rep) {
+    var box = el("div", "qgauge");
+    var R = 82, C = 2 * Math.PI * R;
+    var pct = Math.max(0, Math.min(100, rep.score));
+    var svg = sv("svg", { viewBox: "0 0 200 200", "aria-hidden": "true" }, "qring");
+    svg.appendChild(sv("circle", { cx: 100, cy: 100, r: R, "stroke-width": 13 }, "qtrack"));
+    for (var i = 0; i < 20; i++) {
+      // Риска каждые 5 баллов: дуга 88 и дуга 92 на глаз одинаковы, а по рискам
+      // разницу видно, и человек не принимает 88 за «почти чисто».
+      var a = (i / 20) * 2 * Math.PI - Math.PI / 2;
+      var big = i % 4 === 0, r1 = R + 9, r2 = R + (big ? 15 : 11);
+      svg.appendChild(sv("line", {
+        x1: (100 + r1 * Math.cos(a)).toFixed(1), y1: (100 + r1 * Math.sin(a)).toFixed(1),
+        x2: (100 + r2 * Math.cos(a)).toFixed(1), y2: (100 + r2 * Math.sin(a)).toFixed(1),
+        "stroke-width": big ? 1.7 : 1,
+      }, "qtick"));
+    }
+    svg.appendChild(sv("circle", {
+      cx: 100, cy: 100, r: R, "stroke-width": 13, "stroke-linecap": "round",
+      "stroke-dasharray": C.toFixed(1), "stroke-dashoffset": (C * (1 - pct / 100)).toFixed(1),
+      transform: "rotate(-90 100 100)",
+    }, "qarc qarc-" + rep.level));
+    box.appendChild(svg);
+
+    var mid = el("div", "qgmid");
+    var badge = el("div", "qgrade " + rep.level, rep.score.toFixed(1));
+    var pf = rep.profile || {};
+    badge.title = "средневзвешенное по включённым категориям минус штраф за ошибки · всего снято " +
+      rep.lost + " · потолок одной категории " + (pf.catCap || 45);
+    mid.appendChild(badge);
+    mid.appendChild(el("div", "qword", rep.grade));
+    box.appendChild(mid);
+    return box;
+  }
+
+  /**
+   * Оси — ВСЕ категории, а не только судившиеся: выключенная должна быть видна
+   * провалом в центр, иначе радар на двух режимах менял бы форму figure и
+   * сравнивать снимки было бы нельзя.
+   */
+  function qRadar(rep) {
+    var Q = QQ(), box = el("div", "qradar"), by = {};
+    (rep.groups || []).forEach(function (g) { by[g.id] = g; });
+    var gs = (Q && Q.CATS && Q.CATS.length ? Q.CATS : null)
+      ? Q.CATS.map(function (c) {
+        return by[c.id] || { id: c.id, title: c.title, short: c.short || c.title, score: 0, off: 1, findings: [] };
+      })
+      : (rep.groups || []).slice();
+    var n = gs.length || 1;
+    // Рамок шире самого паука: подписи «зависим.» и «производительность» при якорях
+    // start/end влезали бы за край viewBox и обрезались бы — поэтому по 38 px запаса сбоку.
+    var CX = 170, CY = 118, R = 80;
+    var svg = sv("svg", { viewBox: "0 0 340 236", "aria-hidden": "true" }, "qsvg");
+    var ang = function (i) { return (i / n) * 2 * Math.PI - Math.PI / 2; };
+    var px = function (i, f) { return CX + R * f * Math.cos(ang(i)); };
+    var py = function (i, f) { return CY + R * f * Math.sin(ang(i)); };
+    [1, 0.75, 0.5, 0.25].forEach(function (f) {
+      var pts = [];
+      for (var i = 0; i < n; i++) pts.push(px(i, f).toFixed(1) + "," + py(i, f).toFixed(1));
+      svg.appendChild(sv("polygon", { points: pts.join(" ") }, f === 1 ? "qgrid qgrid-o" : "qgrid"));
+    });
+    for (var k = 0; k < n; k++) {
+      svg.appendChild(sv("line", { x1: CX, y1: CY, x2: px(k, 1).toFixed(1), y2: py(k, 1).toFixed(1) }, "qaxis"));
+    }
+    function frac(g) { return g.off ? 0.015 : Math.max(0.02, Math.min(1, g.score / 100)); }
+    var vp = [];
+    gs.forEach(function (g, i) { vp.push(px(i, frac(g)).toFixed(1) + "," + py(i, frac(g)).toFixed(1)); });
+    svg.appendChild(sv("polygon", { points: vp.join(" ") }, "qpoly"));
+    gs.forEach(function (g, i) {
+      var d = sv("circle", { cx: px(i, frac(g)).toFixed(1), cy: py(i, frac(g)).toFixed(1), r: 3.2 },
+        "qdot qdot-" + (g.off ? "x" : band(g.score)));
+      var tt = sv("title");
+      tt.textContent = g.title + " — " + g.score + (g.off ? " · не судится" : " · " + g.findings.length + " находок");
+      d.appendChild(tt);
+      svg.appendChild(d);
+      var s = Math.sin(ang(i)), ax = px(i, 1);
+      var anchor = Math.abs(ax - CX) < 10 ? "middle" : (ax > CX ? "start" : "end");
+      var lx = px(i, 1.26) + (anchor === "start" ? 3 : anchor === "end" ? -3 : 0);
+      var t = svText(lx, py(i, 1.26) + (s > 0.35 ? 9 : s < -0.35 ? -4 : 3), g.short,
+        "qax" + (g.off ? " qax-off" : ""), anchor);
+      var t2 = sv("title");
+      t2.textContent = g.title + " — " + g.score;
+      t.appendChild(t2);
+      svg.appendChild(t);
+    });
+    box.appendChild(svg);
+    box.appendChild(el("div", "qrmid", "центр — 0, край — 100 · " + pl(n, "ось", "оси", "осей") +
+      ", провал в центр — категория выключена"));
+    return box;
+  }
+
+  function qCatTiles(rep) {
+    var Q = QQ(), grid = el("div", "qcats"), by = {};
+    (rep.groups || []).forEach(function (g) { by[g.id] = g; });
+    (Q.CATS || []).forEach(function (c) {
+      var g = by[c.id], off = !g, score = g ? g.score : 0;
+      var t = el("button", "qcat" + (off ? " qoff" : " lvl-" + band(score)));
+      t.type = "button";
+      t.title = c.note + " · клик — " + (off ? "вернуть категорию в разбор" : "исключить категорию из разбора") +
+        (g ? " · вес " + g.weight + " · снято " + g.lost : "");
+      t.onclick = function () { qCatToggle(c.id); };
+      var l = el("div", "ql");
+      l.appendChild(document.createTextNode(c.title));
+      if (g && g.findings.length) l.appendChild(el("span", "qn", " " + g.findings.length));
+      t.appendChild(l);
+      t.appendChild(el("div", "qv", off ? "выкл" : String(Math.round(score))));
+      var pb = el("div", "qbar" + (off ? "" : " lvl-" + band(score)));
+      var fill = el("i");
+      fill.style.width = (off ? 0 : Math.max(0, Math.min(100, score))).toFixed(0) + "%";
+      pb.appendChild(fill);
+      t.appendChild(pb);
+      if (!g) {
+        t.appendChild(el("div", "qcfind", "не судится — верните плиткой"));
+      } else {
+        var worst = null;
+        ["bad", "warn"].forEach(function (lv) {
+          if (!worst) g.findings.forEach(function (f) { if (!worst && f.level === lv) worst = f; });
+        });
+        if (!worst) worst = g.findings[0];
+        t.appendChild(el("div", "qcfind", g.findings.length
+          ? worst.title + (g.findings.length > 1 ? " + ещё " + (g.findings.length - 1) : "")
+          : "ни одной находки"));
+      }
+      grid.appendChild(t);
+    });
+    return grid;
+  }
+
+  function qStats(rep) {
+    var st = rep.stats || {}, p = rep.plugin || {};
+    var box = el("div", "qmet");
+    [
+      [pl(st.classes, "класс", "класса", "классов"), "в архиве, своих " + st.ownClasses],
+      [st.shaded ? "зашейдено " + st.shaded : "без зашейденных", "чужих пакетов " + st.extRoots],
+      [pl(st.methods, "метод", "метода", "методов"), "полей " + st.fields + " · catch " + st.catches],
+      [kb(rep.size), st.entries + " записей в zip"],
+      ["Java " + (st.maxJava || "?"), "api-version " + (p.apiVersion || "—")],
+      [rep.rules.fired + " / " + rep.rules.total, "правил сработало из " + rep.rules.total],
+      [(rep.tookMs || QU.ms || 0) + " мс", "разбор без запуска кода"],
+      [rep.noScore ? rep.noScore + " вне балла" : "всё в балле", "ошибок " + rep.counts.bad + " · замечаний " + rep.counts.warn],
+    ].forEach(function (x) {
+      var i = el("div", "qmi");
+      i.appendChild(el("b", "qmv", String(x[0])));
+      i.appendChild(el("span", "qmk", String(x[1])));
+      box.appendChild(i);
+    });
+    if (st.nms) box.appendChild(el("div", "qmw", "нутряных обращений сервера (net.minecraft, craftbukkit): " + st.nms));
+    if (rep.skipped) box.appendChild(el("div", "qmw", "классов пропущено сверх лимита: " + rep.skipped));
+    if (rep.errors.length) box.appendChild(el("div", "qmw", "записей не разобралось: " + rep.errors.length));
+    return box;
+  }
+
+  /**
+   * Профиль меняет балл, но не список находок, поэтому он над итогом, а не в
+   * настройках: человек должен видеть, при каком режиме стоит цифра.
+   */
+  function qModeBar(Q, rep) {
+    var bar = el("div", "qmode");
+    bar.appendChild(el("span", "qmlbl", "профиль"));
+    (Q.PROFILES || []).forEach(function (p) {
+      var b = el("button", "qpb" + (QU.profile === p.id ? " on" : ""), p.title);
+      b.type = "button";
+      b.title = p.note + " · снятие ×" + p.mult + " · потолок категории " + p.catCap +
+        " · штраф за ошибки " + p.badStep + " до " + p.badCap;
+      b.onclick = function () { qProfilePick(p.id); };
+      bar.appendChild(b);
+    });
+    var off = rep ? (rep.catsOff || []) : [];
+    var info = el("span", "qpres");
+    info.appendChild(document.createTextNode(off.length
+      ? "судим " + ((Q.CATS || []).length - off.length) + " из " + (Q.CATS || []).length + " категорий"
+      : "все категории в разборе"));
+    if (off.length) {
+      info.appendChild(document.createTextNode(" · "));
+      var r = el("button", "alink", "вернуть все");
+      r.type = "button";
+      r.onclick = function () { QU.cats = null; qSaveCfg(); qRescore(); show(); };
+      info.appendChild(r);
+    }
+    bar.appendChild(info);
+    if (rep) {
+      var pf = rep.profile || {};
+      var m = el("span", "qpmeta", "снято " + rep.lost);
+      m.title = "потолок одной категории " + (pf.catCap || 45) + " · " + (pf.note || "");
+      bar.appendChild(m);
+    }
+    return bar;
+  }
+
+  function qHistoryPick(i) {
+    var h = QU.hist[i];
+    if (!h) return;
+    QU.rep = h.rep;
+    QU.file = h.name;
+    QU.bytes = h.bytes;
+    QU.ms = h.ms;
+    QU.open = "";
+    show();
+    status("показан разбор " + h.name + " · " + h.rep.score.toFixed(1) + " из 100");
+  }
+
+  function qHistory() {
+    var card = el("div", "card");
+    card.appendChild(el("h4", null, "разборы этой сессии"));
+    var tb = el("table", "qhist");
+    var hr = el("tr");
+    [["jar", ""], ["балл", "num"], ["профиль", ""], ["находок", "num"], ["байты", "num"], ["", "num"]].forEach(function (h) {
+      hr.appendChild(el("th", h[1] || null, h[0]));
+    });
+    var thead = el("thead");
+    thead.appendChild(hr);
+    tb.appendChild(thead);
+    var tbody = el("tbody");
+    QU.hist.forEach(function (h, i) {
+      var tr = el("tr", h.rep === QU.rep ? "on" : null);
+      var nm = el("td");
+      var b = el("button", "alink", h.name);
+      b.type = "button";
+      b.title = new Date(h.at).toLocaleString() + " · показать этот разбор";
+      b.onclick = function () { qHistoryPick(i); };
+      nm.appendChild(b);
+      tr.appendChild(nm);
+      tr.appendChild(el("td", "num qsc-" + h.rep.level, h.rep.score.toFixed(1)));
+      tr.appendChild(el("td", null, ((h.rep.profile || {}).title) || "обычный"));
+      tr.appendChild(el("td", "num", String(h.rep.findings.length)));
+      tr.appendChild(el("td", "num", h.bytes ? "в памяти" : "нет"));
+      var del = el("td", "num");
+      var x = el("button", "qdel", "убрать");
+      x.type = "button";
+      x.title = "убрать из сравнения";
+      x.onclick = function () { qHistoryDrop(i); };
+      del.appendChild(x);
+      tr.appendChild(del);
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    card.appendChild(tb);
+    card.appendChild(el("p", "qtip",
+      "Свежие разборы — первыми, держим 12 последних. Байты архива остаются в памяти только у " +
+      "первых шести и только пока файл меньше 24 МБ: без них профиль пересчитать нельзя, и в " +
+      "графе «байты» это сказано честно."));
+    return card;
+  }
+
+  function qCmpTable(cmp) {
+    var card = el("div", "card");
+    card.appendChild(el("h4", null, "сравнение"));
+    var tb = el("table", "qcmp");
+    var hr = el("tr");
+    hr.appendChild(el("th", null, "jar"));
+    hr.appendChild(el("th", "num", "балл"));
+    (cmp.cats || []).forEach(function (c) {
+      var t = el("th", "num", c.short);
+      t.title = c.title;
+      hr.appendChild(t);
+    });
+    hr.appendChild(el("th", "num", "находок"));
+    var thead = el("thead");
+    thead.appendChild(hr);
+    tb.appendChild(thead);
+    var tbody = el("tbody");
+    cmp.rows.forEach(function (r, i) {
+      var tr = el("tr", i === 0 ? "qbest" : (i === cmp.rows.length - 1 && cmp.rows.length > 1 ? "qworst" : null));
+      var nm = el("td");
+      var b = el("button", "alink", r.name);
+      b.type = "button";
+      b.title = "показать этот разбор";
+      b.onclick = function () {
+        for (var k = 0; k < QU.hist.length; k++) if (QU.hist[k].name === r.name) { qHistoryPick(k); return; }
+        status("этого разбора уже нет в списке сессии", "warn");
+      };
+      nm.appendChild(b);
+      tr.appendChild(nm);
+      tr.appendChild(el("td", "num qsc-" + r.level, String(r.score)));
+      (cmp.cats || []).forEach(function (c) {
+        var v = r.by[c.id];
+        tr.appendChild(el("td", "num", v == null ? "—" : String(v)));
+      });
+      tr.appendChild(el("td", "num", String(r.findings)));
+      tbody.appendChild(tr);
+    });
+    tb.appendChild(tbody);
+    card.appendChild(tb);
+    card.appendChild(el("p", "qtip", (cmp.rows.length > 1
+      ? "разброс " + cmp.spread + " балла · лучше всех " + cmp.best + " · хуже " + cmp.worst + " · средний " + cmp.avg
+      : "разобран один архив — добавьте второй через «Сравнить jar», чтобы таблица стала списком") +
+      " · профили в таблице: " + (cmp.profiles || []).join(", ")));
+    return card;
+  }
+
+  /**
+   * --selftest: вторая строка таблицы без второго файла на диске. Считаем её честно:
+   * тот же архив, прогнанный движком в другом профиле, и имя это называет.
+   */
+  function qDupe(profileId) {
+    var Q = QQ();
+    if (!Q || !QU.rep) return null;
+    var src = QU.bytes;
+    for (var i = 0; i < QU.hist.length && !src; i++) if (QU.hist[i].rep === QU.rep) src = QU.hist[i].bytes;
+    if (!src) { status("вторая строка не получилась: байты этого архива не в памяти", "warn"); return null; }
+    var p = Q.PROFILE_BY_ID[profileId] || Q.PROFILE_BY_ID.strict;
+    var o = qOpts();
+    var rep = Q.review(src, String(QU.rep.name).replace(/\.jar$/i, "") + " · " + p.title + ".jar", o.profile === p.id
+      ? o : { profile: p.id, cats: o.cats });
+    rep.tookMs = 0;
+    qRemember(rep, null, 0);
+    return rep;
+  }
+
+  function qualityView(box) {
+    var Q = QQ();
+
+    // --- полоса действий
+    var bar = el("div", "abar");
+    var bRun = el("button", "btn glass abtn", "Разобрать");
+    bRun.title = "пройтись по открытому jar: plugin.yml, конфиг, ресурсы и байткод своих классов";
+    bRun.onclick = function () { qualityRun(); };
+    var bFile = el("button", "btn glass abtn", "Jar с диска");
+    bFile.title = "взять файл проводником и разобрать его, не подменяя открытый архив";
+    bFile.onclick = function () { var f = $("qualityFile"); if (f) f.click(); };
+    var bCmp = el("button", "btn glass abtn", "Сравнить jar");
+    bCmp.title = "выберите несколько jar сразу: каждый разберётся, а ниже появится таблица баллов по категориям";
+    bCmp.onclick = function () { var f = $("qualityFile"); if (f) f.click(); };
+    var bMd = el("button", "btn glass abtn", "Отчёт .md");
+    bMd.title = "markdown с оценками по категориям — в баг-репорт или в чат";
+    bMd.onclick = function () { qualityExport("md"); };
+    var bJs = el("button", "btn glass abtn", "Отчёт .json");
+    bJs.title = "те же данные машиной читаемо";
+    bJs.onclick = function () { qualityExport("json"); };
+    var bCMd = el("button", "btn glass abtn", "Сравнение .md");
+    bCMd.title = "таблица баллов по всем разборам сессии";
+    bCMd.onclick = function () { qCmpExport(); };
+    [bRun, bFile, bCmp, bMd, bJs, bCMd].forEach(function (b) { b.disabled = !!QU.busy; bar.appendChild(b); });
+    if (QU.rep && !QU.busy) { bMd.disabled = false; bJs.disabled = false; }
+    bCmp.disabled = bCMd.disabled = !!QU.busy;
+
+    var lsel = el("select");
+    lsel.className = "anest";
+    [["", "все уровни"], ["bad", "только ошибки"], ["warn", "только замечания"], ["info", "только справки"]]
+      .forEach(function (o) { var e = el("option", null, o[1]); e.value = o[0]; lsel.appendChild(e); });
+    lsel.value = QU.lvl || "";
+    lsel.onchange = function () { QU.lvl = lsel.value; show(); };
+    bar.appendChild(lsel);
+
+    var inp = el("input");
+    inp.type = "text"; inp.className = "ainp";
+    inp.placeholder = "фильтр: класс, правило, текст находки";
+    inp.value = QU.query || "";
+    var go = function () { QU.query = inp.value; show(); };
+    var bGo = el("button", "btn glass", "Фильтр");
+    bGo.onclick = go;
+    inp.onkeydown = function (e) { if (e.key === "Enter") go(); };
+    bar.appendChild(inp);
+    bar.appendChild(bGo);
+
+    var meta = el("span", "ameta");
+    var rep = QU.rep;
+    meta.textContent = rep
+      ? pl(rep.stats.classes, "класс", "класса", "классов") + " · " + kb(rep.size) + " · " + QU.ms + " мс"
+      : S.arc ? "архив открыт — нажмите «Разобрать»" : "архива нет";
+    bar.appendChild(meta);
+    box.appendChild(bar);
+
+    if (!Q) {
+      box.appendChild(el("div", "note bad", "Модуль качества не загрузился — вкладка не работает."));
+      return;
+    }
+    if (QU.err) box.appendChild(el("div", "note bad", QU.err));
+
+    // --- профиль и категории: меняют цифру, поэтому показываем их до цифры
+    var c0 = el("div", "card");
+    c0.appendChild(qModeBar(Q, rep));
+    box.appendChild(c0);
+
+    if (QU.busy) {
+      box.appendChild(el("div", "note",
+        "разбираю архив: пулы констант и байткод своих классов — большой jar считается несколько секунд"));
+      return;
+    }
+    if (!rep) {
+      box.appendChild(el("div", "note",
+        "Откройте jar (Ctrl+O) и нажмите «Разобрать», либо возьмите файл кнопкой «Jar с диска». " +
+        "«Сравнить jar» берёт несколько файлов сразу: каждый попадёт в историю сессии и в таблицу ниже. " +
+        "Разбор статический: код читается, но не исполняется."));
+      return;
+    }
+
+    // --- итог: кольцо балла, радар категорий, чем архив является
+    var dash = el("div", "qcard");
+    dash.appendChild(qRing(rep));
+    dash.appendChild(qRadar(rep));
+    var side = el("div", "qside");
+    var sub = el("div", "qsub");
+    sub.appendChild(el("span", "atag atag-" + rep.level, qLevel(rep.level)));
+    sub.appendChild(el("span", "asub", pl(rep.findings.length, "совпадение", "совпадения", "совпадений") +
+      " · ошибок " + rep.counts.bad + " · замечаний " + rep.counts.warn + " · справок " + rep.counts.info +
+      (rep.noScore ? " · вне балла " + rep.noScore : "")));
+    side.appendChild(sub);
+    var p = rep.plugin || {};
+    side.appendChild(el("div", "qnote",
+      (p.main ? (p.name || "?") + " " + (p.version || "?") + " · главный класс " + p.main +
+        " · api " + (p.apiVersion || "—") + " · команд " + (p.commands || 0) + " · " :
+        "архив не похож на плагин Bukkit · ") +
+      "своих классов " + rep.stats.ownClasses + " из " + rep.stats.classes +
+      (rep.stats.shaded ? ", из них зашейденных библиотек " + rep.stats.shaded : "") +
+      " · методов " + rep.stats.methods + " · обработчиков исключений " + rep.stats.catches +
+      (rep.catsOff && rep.catsOff.length ? " · категорий выключено: " + rep.catsOff.length : "")));
+    side.appendChild(qStats(rep));
+    dash.appendChild(side);
+    var c1 = el("div", "card");
+    c1.appendChild(dash);
+    box.appendChild(c1);
+
+    // --- категории
+    var c2 = el("div", "card");
+    c2.appendChild(el("h4", null, "оценки по категориям"));
+    c2.appendChild(qCatTiles(rep));
+    c2.appendChild(el("p", "qtip",
+      "Вес у категорий разный: plugin.yml и обработка ошибок значат больше, чем стиль кода. " +
+      "Больше потолка одной категории потерять нельзя — десять мелких придирок не обнуляют балл, " +
+      "но одна настоящая ошибка видна: за уровень bad сверху идёт отдельный штраф. " +
+      "Клик по плитке исключает категорию из разбора, и балл пересчитывается сразу."));
+    box.appendChild(c2);
+
+    // --- сравнение и история сессии. Сбой показываем здесь же: show() чистит панель до
+    // перерисовки, и без catch одна кривая строка обнулила бы весь экран качества.
+    try {
+      var cmp = qCmp();
+      if (cmp) box.appendChild(qCmpTable(cmp));
+      if (QU.hist.length > 1) box.appendChild(qHistory());
+    } catch (e) {
+      box.appendChild(el("div", "note bad", "таблица сравнения не построилась: " + ((e && e.message) || e)));
+    }
+
+    // --- находки
+    var groups = qGroup(rep, QU.query, QU.lvl);
+    var c3 = el("div", "card");
+    c3.appendChild(el("h4", null, "что нашли" +
+      (QU.query || QU.lvl ? " — после фильтра " + groups.length + " из " + rep.findings.length : "")));
+    if (!groups.length) {
+      c3.appendChild(el("p", "qtip", rep.findings.length
+        ? "фильтр не оставил ничего — снимите его и список вернётся целиком"
+        : "ни одно правило не сработало — такое бывает у небольших чистых плагинов"));
+    }
+    groups.forEach(function (g) {
+      var open = QU.open === g.rule;
+      var row = el("div", "qrule lv-" + g.level + (open ? " open" : ""));
+      row.appendChild(el("span", "atag atag-" + g.level, qLevel(g.level)));
+      row.appendChild(el("b", "qt", g.title));
+      if (g.n > 1) row.appendChild(el("span", "qn", "×" + g.n));
+      row.appendChild(el("span", "qn", g.rule));
+      if (g.off) row.appendChild(el("span", "qtag", "вне балла"));
+      var more = el("button", "alink", open ? "скрыть" : "почему и как чинить");
+      more.type = "button";
+      more.onclick = function () { QU.open = open ? "" : g.rule; show(); };
+      row.appendChild(more);
+      var where = el("div", "qwhere");
+      g.items.slice(0, open ? 14 : 3).forEach(function (it) {
+        qLink(where, it.at);
+        var t = String(it.text || it.extra || "");
+        if (t) where.appendChild(el("span", "qn", t.length > 90 ? t.slice(0, 90) + "…" : t));
+      });
+      if (g.items.length > (open ? 14 : 3)) {
+        where.appendChild(el("span", "qn", "и ещё " + (g.items.length - (open ? 14 : 3))));
+      }
+      row.appendChild(where);
+      if (open) {
+        var det = el("div", "qfix");
+        det.appendChild(el("div", null, "Почему: " + g.why));
+        det.appendChild(el("div", null, "Как чинить: " + g.fix));
+        row.appendChild(det);
+      }
+      c3.appendChild(row);
+    });
+    box.appendChild(c3);
+
+    // --- как считать
+    var how = el("ul", "areasons");
+    (Q.LIMITS || []).forEach(function (x) { how.appendChild(el("li", null, x)); });
+    var c4 = el("div", "card");
+    c4.appendChild(el("h4", null, "как считать этот балл"));
+    c4.appendChild(how);
+    c4.appendChild(el("p", "qtip", "Модуль качества " + (Q.version || "?") + " · правил " +
+      (Q.RULES || []).length + " в " + (Q.CATS || []).length + " категориях · движок декомпиляции " +
+      ((root.RuinDE || {}).version || "?")));
+    box.appendChild(c4);
   }
 
   /* --------------------------------------------------------------- состояние */
@@ -3041,10 +5490,15 @@
    * ========================================================================== */
 
   var U = {
-    state: "idle", error: "", current: "", repo: "", tag: "", name: "", notes: "",
+    state: "idle", error: "", note: "", current: "", repo: "", api: "", tag: "", name: "", notes: "",
     page: "", published: "", asset: "", kind: "", size: 0, sha: "", hasUpdate: false,
-    pct: 0, got: 0, total: 0, speed: 0, staged: "", stagedExe: "", shaOk: true,
+    pct: 0, got: 0, total: 0, speed: 0, staged: "", stagedExe: "", shaOk: false,
     exe: "", appDir: "", events: 0, lastCheck: 0, dialogOpen: false,
+    // Новое в канале: список релизов вместо одного «latest», честная сверка и откат.
+    releases: [], checkedAt: "", fromCache: false, etag: "", hasBeta: false, choice: "",
+    shaChecked: false, shaMode: "", localSha: "", stagedVersion: "", resumed: 0, attempts: 0,
+    rollback: { available: false, path: "", size: 0, version: "" },
+    prerelease: false, updateDir: "", isFake: false, clicked: "", acting: "", pending: null,
   };
 
   function updBridge() { return window.RUIN && window.RUIN.update ? window.RUIN : null; }
@@ -3058,11 +5512,14 @@
   }
 
   // Один вход для всех ответов оболочки: обновить модель, перекрасить чип и окно.
-  function updAsk(op, ms) {
+  function updAsk(op, ms, extra) {
     var b = updBridge();
     if (!b) return Promise.resolve({ ok: false, state: U.state, err: "обновления работают только в Ruin-DE.exe" });
-    return b.update(op, { repo: CFG.updateRepo || "" }, ms).then(function (r) {
+    var args = { repo: CFG.updateRepo || "" };
+    if (extra) Object.keys(extra).forEach(function (k) { args[k] = extra[k]; });
+    return b.update(op, args, ms).then(function (r) {
       updCopy(r);
+      U.isFake = false;
       updPaint();
       return r;
     }, function (e) {
@@ -3072,6 +5529,17 @@
     });
   }
 
+  /**
+   * Сколько часов результату можно быть несвежим. Ручная кнопка «Проверить» всегда
+   * идёт в сеть (0), тихая — столько, сколько выбрано в настройках: GitHub отдаёт
+   * 60 запросов в час на адрес, и каждый запуск окна по запросу сжигал этот запас.
+   */
+  function updAge(manual) {
+    if (manual) return 0;
+    var n = parseFloat(CFG.updateEvery);
+    return isNaN(n) ? 24 : n;
+  }
+
   function updCheck(manual) {
     if (!updBridge()) {
       if (manual) toast("проверка обновлений есть только в Ruin-DE.exe", "warn");
@@ -3079,33 +5547,56 @@
     }
     if (U.state === "checking" || U.state === "downloading") return Promise.resolve(null);
     U.state = "checking"; U.error = ""; updPaint();
-    return updAsk("check", 25000).then(function (r) {
+    return updAsk("check", 25000, { beta: CFG.updateBeta ? 1 : 0, maxAgeHours: updAge(manual) }).then(function (r) {
       if (!r) return r;
       U.lastCheck = Date.now();
       if (r.state === "error") { if (manual) toast("проверка не прошла: " + r.error, "bad"); }
       else if (r.hasUpdate) toast("доступно обновление " + r.tag, "warn");
       else if (manual) toast("обновлений нет — стоит " + (r.current || ""), "good");
+      else if (r.hasBeta && !CFG.updateBeta) toast("есть бета " + r.tag + ": бета-канал включается в окне «Обновления»", "warn");
       return r;
     });
   }
 
   function updDownload() {
     if (!updBridge() || U.state === "downloading") return Promise.resolve(null);
+    // В fake-режиме самопроверки ничего не качаем: оболочка трогала бы настоящий канал.
+    if (U.isFake) {
+      U.clicked = "download"; U.state = "ready"; U.pct = 100; U.got = U.total || U.size || 0;
+      U.shaChecked = true; U.shaOk = true; U.attempts = 1;
+      U.stagedExe = (U.updateDir || "RuinDE/update") + "\\staged\\Ruin-DE.exe";
+      updPaint();
+      return Promise.resolve({ ok: true, state: U.state });
+    }
     U.state = "downloading"; U.pct = 0; U.got = 0; updPaint();
     // Таймаут 0: файл на десятки мегабайт может идти долго, рвать его на полуслове нельзя.
     return updAsk("download", 0).then(function (r) {
       if (r && r.state === "ready") {
         prog(1);
-        toast("скачано " + (r.tag || "") + " — можно перезапускать", "good");
+        var extra = r.resumed ? " · продолжено с " + kb(r.resumed) : "";
+        var warn = r.shaChecked ? "" : " — сумму сверить было нечем";
+        toast("скачано " + (r.tag || "") + extra + warn + " — можно перезапускать", r.shaChecked ? "good" : "warn");
         setTimeout(function () { prog(0); }, 1500);
       } else if (r && r.state === "error") toast("скачивание упало: " + r.error, "bad");
       return r;
     });
   }
 
+  /** Версия из списка: «не самая свежая, а вот эта» — когда последний релиз сломан. */
+  function updPick(tag) {
+    if (!updBridge()) return Promise.resolve(null);
+    if (U.isFake) { U.choice = tag; U.state = "available"; U.clicked = "pick:" + tag; updPaint(); return Promise.resolve({ ok: true }); }
+    return updAsk("pick", 15000, { tag: String(tag || "") }).then(function (r) {
+      if (r && r.state !== "error") { U.state = "available"; updPaint(); }
+      else if (r) toast(r.error || "версию выбрать не удалось", "bad");
+      return r;
+    });
+  }
+
   function updApply() {
     if (!updBridge()) return Promise.resolve(null);
-    U.state = "applied"; updPaint();
+    if (U.isFake) { U.clicked = "apply"; U.acting = "apply"; return Promise.resolve({ ok: true, state: U.state }); }
+    U.state = "applied"; U.acting = "apply"; updPaint();
     status("перезапускаю Ruin DE…");
     // Ответ мог не успеть доехать: процесс оболочки завершится сам, подменщик подождёт.
     return updAsk("apply", 0).then(function (r) {
@@ -3118,13 +5609,56 @@
     });
   }
 
+  /**
+   * Откат: подменщик двигает обратно Ruin-DE.exe.old. Кнопка появляется только когда
+   * файл рядом с программой действительно есть — иначе она вела бы в никуда.
+   */
+  function updRollback() {
+    if (!updBridge()) return Promise.resolve(null);
+    if (U.isFake) { U.clicked = "rollback"; U.acting = "rollback"; return Promise.resolve({ ok: true, state: U.state }); }
+    U.state = "applied"; U.acting = "rollback"; U.note = "возвращаю предыдущую версию…"; updPaint();
+    status("возвращаю предыдущую версию…");
+    return updAsk("rollback", 0).then(function (r) {
+      if (r && r.state !== "applied") {
+        U.state = r.state || "error"; U.error = r.error || "";
+        updPaint();
+        toast(r.error || "вернуть не удалось", "bad");
+      }
+      return r;
+    });
+  }
+
+  /**
+   * Первый запуск после подмены: оболочка отдаёт метку и стирает её. Если версия
+   * сменилась — говорим, с какой на какую, и предлагаем откат. Если нет — значит
+   * подмена не дошла (новый exe не запустился или в релизе лежал тот же файл),
+   * и это надо сказать прямо, а не сделать вид, что всё в порядке.
+   */
+  function updPending() {
+    var b = updBridge();
+    if (!b) return Promise.resolve(null);
+    return b.update("pending", { repo: CFG.updateRepo || "" }, 15000).then(function (r) {
+      if (!r || !r.found) return r;
+      U.pending = r;
+      if (r.swapped) {
+        toast("обновлено с " + (r.from || "?") + " на " + (r.current || "?") +
+          (U.rollback && U.rollback.available ? " — не нравится, можно откатить" : ""), "good");
+        status("обновлено: " + (r.from || "?") + " → " + (r.current || "?"));
+      } else {
+        toast("подмена не сработала: стоит та же " + (r.current || "?") + ", скачанный файл лежит в " + (U.updateDir || "папке RuinDE"), "bad");
+      }
+      updPaint();
+      return r;
+    }, function () { return null; });
+  }
+
   function updHead() {
     switch (U.state) {
       case "checking": return "проверяю…";
-      case "available": return "доступно " + (U.tag || "");
-      case "downloading": return "качаю " + Math.round(U.pct) + "%";
-      case "ready": return "готово: " + (U.tag || "");
-      case "applied": return "перезапуск…";
+      case "available": return (U.choice ? "ставлю " : "доступно ") + (U.tag || "");
+      case "downloading": return "качаю " + Math.round(U.pct) + "%" + (U.resumed && U.got <= U.resumed ? " (докачка)" : "");
+      case "ready": return "готово: " + (U.tag || "") + (U.shaChecked ? "" : " · не проверено");
+      case "applied": return U.acting === "rollback" ? "возврат…" : "перезапуск…";
       case "error": return "обновления: сбой";
       case "latest": return "";
       default: return "";
@@ -3138,11 +5672,13 @@
       var on = U.state !== "idle" && U.state !== "latest" && U.state !== "error";
       var bad = U.state === "error";
       c.hidden = !(on || bad);
-      c.className = "hchip upd" + (U.state === "available" || U.state === "downloading" ? " warn" : "") +
-        (U.state === "ready" || U.state === "applied" ? " good" : "") + (bad ? " bad" : "");
+      var risky = U.state === "ready" && !U.shaChecked;
+      c.className = "hchip upd" + (U.state === "available" || U.state === "downloading" || risky ? " warn" : "") +
+        (U.state === "ready" && !risky || U.state === "applied" ? " good" : "") + (bad ? " bad" : "");
       var t = c.querySelector("span:last-child");
       if (t) t.textContent = bad ? "обновления: сбой" : updHead();
-      c.title = bad ? (U.error || "") : ("Ruin DE " + (U.current || "") + " → " + (U.tag || ""));
+      c.title = bad ? (U.error || "") : ("Ruin DE " + (U.current || "") + " → " + (U.tag || "") +
+        (U.note ? "\n" + U.note : ""));
     }
     if (U.state === "downloading" && U.total) prog(U.got / U.total);
     if (U.state !== "downloading" && U.state !== "ready") prog(0);
@@ -3166,21 +5702,24 @@
     // Перебивка RUIN_UPDATE_API/--api уводит канал на локальный стенд — показываем адрес,
     // иначе ошибка «нет связи» выглядит как проблема с интернетом.
     var stand = U.api && U.api.indexOf("api.github.com") < 0;
-    if (U.repo) updRow(host, "Канал", stand ? "стенд-дубль: " + U.api : "GitHub Releases", U.repo);
+    if (U.repo) updRow(host, "Канал", stand ? "стенд-дубль: " + U.api : "GitHub Releases, список релизов", U.repo);
+    if (U.checkedAt) updRow(host, "Проверка", U.fromCache ? "без сети: " + (U.note || "кэш") : "список обновлён", updAgo(U.checkedAt));
 
     if (U.state === "error") {
       host.appendChild(el("div", "hint", "Оболочка не смогла закончить операцию: " + (U.error || "неизвестно")));
       host.appendChild(el("div", "hint",
         "Само приложение работает как работало — обновление тут ни при чём. Попробуйте ещё раз позже."));
+      if (U.fromCache) host.appendChild(el("div", "hint", "Список ниже — из кэша, ему " + updAgo(U.checkedAt) + "."));
     }
     if (U.state === "available" || U.state === "ready" || U.state === "downloading" || U.state === "applied") {
-      updRow(host, "Доступно", U.published ? "опубликовано " + U.published.slice(0, 10) : "свежий релиз",
-        (U.tag || "") + (U.name && U.name !== U.tag ? " · " + U.name : ""), "pill kind");
+      updRow(host, U.choice ? "Выбрано" : "Доступно",
+        U.published ? "опубликовано " + String(U.published).slice(0, 10) : "свежий релиз",
+        (U.tag || "") + (U.prerelease ? " · бета" : "") + (U.name && U.name !== U.tag ? " · " + U.name : ""), "pill kind");
       if (U.asset) updRow(host, "Файл", U.kind === "zip" ? "архив с папкой программы" : "сам exe",
         U.asset + " · " + kb(U.size));
-      if (U.sha) updRow(host, "Контроль", "SHA-256 из манифеста GitHub", U.state === "ready" ? "совпала" : "есть");
-      if (U.state === "ready" && U.stagedExe) updRow(host, "Скачано", "лежит в папке RuinDE", kb(U.got));
-      if (U.state === "error" && U.error) updRow(host, "Загрузка", "остановилась", "нет");
+      updControl(host);
+      if (U.state === "ready" && U.stagedExe) updRow(host, "Скачано", "лежит в " + (U.updateDir || "папке RuinDE"), kb(U.got));
+      if (U.attempts > 1) updRow(host, "Попытки", "обрыв долетел не с первого раза", String(U.attempts));
     }
 
     if (U.state === "downloading" || U.state === "ready") {
@@ -3191,17 +5730,21 @@
       line.appendChild(bar);
       var txt = el("span", "hint");
       txt.textContent = U.state === "ready"
-        ? kb(U.got) + " · готово"
+        ? kb(U.got) + " · готово" + (U.resumed ? " (продолжено с " + kb(U.resumed) + ")" : "")
         : Math.round(U.pct) + "% · " + kb(U.got) + " из " + (U.total ? kb(U.total) : "?") +
-          (U.speed ? " · " + kb(U.speed) + "/с" : "");
+          (U.speed ? " · " + kb(U.speed) + "/с" : "") + (U.resumed ? " · докачка" : "");
       line.appendChild(txt);
       host.appendChild(line);
       if (fill) fill.style.width = Math.max(0, Math.min(100, U.pct)) + "%";
     }
 
-    if (U.notes) {
-      host.appendChild(el("div", "upd-notes", String(U.notes).replace(/\r/g, "")));
-    }
+    if (U.note) host.appendChild(el("div", "hint", U.note));
+
+    // История: тот же список, что и «доступно», но построчно. Нужен, когда последний
+    // релиз сломан и человеку нужен конкретный тег, а не «самый свежий с завода».
+    if (U.releases && U.releases.length > 1) updHistory(host);
+
+    if (U.notes) host.appendChild(updNotes(U.notes));
 
     var btn = function (label, cls, fn, title) {
       var b = el("button", "btn " + (cls || "glass"), label);
@@ -3217,15 +5760,114 @@
     // «Скачать» имеет смысл только когда есть что скачивать: при ошибке проверки
     // (404, нет сети) манифеста нет, и кнопка звала бы в пустоту.
     if ((U.state === "available" || U.state === "error") && U.asset) btn("Скачать", "primary", updDownload,
-      "файл ляжет в %LOCALAPPDATA%\\RuinDE\\update, ничего не заменится само");
+      "файл ляжет в " + (U.updateDir || "%LOCALAPPDATA%\\RuinDE\\update") + ", ничего не заменится само");
     if (U.state === "downloading") btn("Отменить", "glass", function () { updAsk("cancel", 10000); });
-    if (U.state === "ready") btn("Перезапустить и установить", "primary", function () {
-      // Старый exe останется рядом как .old: если что, его можно вернуть руками.
-      updApply();
-    }, "сейчас запустится новая версия, старый файл останется как Ruin-DE.exe.old");
+    if (U.state === "ready") btn("Перезапустить и установить", "primary", updApply,
+      "сейчас запустится новая версия, старый файл останется как Ruin-DE.exe.old");
+    // Откат виден только когда есть что откатывать: .old появляется после первой подмены.
+    if (U.rollback && U.rollback.available) {
+      btn("Вернуть предыдущую версию", "glass", updRollback,
+        "назад на " + (U.rollback.version || "прежний exe") + " (" + kb(U.rollback.size || 0) + ")" +
+        "\n" + (U.rollback.path || "") + "\nфайлы, добавленные архивом, останутся на месте").dataset.rb = "1";
+    }
     var done = el("button", "btn", "Закрыть");
     done.onclick = closeSettings;
     foot.appendChild(done);
+  }
+
+  /**
+   * Строка контроля. Три честных исхода, и худший из них назван словом «не сверялась»:
+   * пустой digest в манифесте — это не «всё хорошо», это «сверять было нечем».
+   */
+  function updControl(host) {
+    var ready = U.state === "ready" || U.state === "applied";
+    if (U.shaChecked && U.shaOk) {
+      updRow(host, "Контроль", U.shaMode === "sidecar" ? "сверено по файлу .sha256" : "сверено по digest GitHub",
+        ready ? "совпала" : "есть в манифесте", "pill ok");
+    } else if (U.shaChecked) {
+      updRow(host, "Контроль", "сумма из манифеста не совпала", "брак", "pill bad");
+    } else if (ready) {
+      updRow(host, "Контроль", U.note || "в релизе нет ни digest, ни .sha256", "не сверялась", "pill warn");
+    } else {
+      updRow(host, "Контроль", "файл ещё не скачан", "—");
+    }
+    if (U.localSha) updRow(host, "SHA-256 файла", "посчитана локально — сверьте со страницей релиза",
+      U.localSha.slice(0, 16) + "…", "mono");
+  }
+
+  /** Список релизов: самый свежий сверху, «эта версия» помечена, чужие — кнопкой скачивания. */
+  function updHistory(host) {
+    var box = el("div", "upd-hist");
+    var head = el("div", "hint");
+    head.appendChild(el("b", null, "Другие версии"));
+    head.appendChild(el("span", null, " · " + U.releases.length + " из списка GitHub, можно поставить любую"));
+    box.appendChild(head);
+    U.releases.forEach(function (r) {
+      var row = el("div", "hrow" + (r.tag === U.tag ? " on" : ""));
+      var l = el("div", "l");
+      l.appendChild(el("b", "mono", r.tag || "—"));
+      if (r.prerelease) l.appendChild(el("span", "pill warn", "бета"));
+      if (r.mine) l.appendChild(el("span", "pill", "эта версия"));
+      if (r.name && r.name !== r.tag) l.appendChild(el("span", "hint", r.name));
+      row.appendChild(l);
+      var meta = el("span", "hint");
+      meta.textContent = (r.published ? String(r.published).slice(0, 10) + " · " : "") + kb(r.size || 0) +
+        (r.asset ? " · " + r.asset : "");
+      row.appendChild(meta);
+      var b = el("button", "btn glass" + (r.tag === U.tag ? " on" : ""),
+        r.mine ? "Та же" : r.newer ? "Скачать эту" : "Откатить на эту");
+      b.disabled = !!r.mine;
+      b.title = "взять релиз " + r.tag + " и скачать его файл";
+      b.onclick = function () { updPick(r.tag).then(function (x) { if (x && x.state !== "error") updDownload(); }); };
+      row.appendChild(b);
+      box.appendChild(row);
+    });
+    host.appendChild(box);
+  }
+
+  /** Тело релиза: markdown здесь пишут руками, поэтому разбор минимальный и без HTML из файла. */
+  function updNotes(text) {
+    var box = el("div", "upd-notes");
+    String(text).replace(/\r/g, "").split("\n").forEach(function (line) {
+      var t = line.trim();
+      if (!t) return;
+      var m = t.match(/^[-*]\s+(.*)$/);
+      var node = el("div", m ? "nl" : null);
+      if (m) node.appendChild(el("span", "bl", "•"));
+      mdInline(node, m ? m[1] : t);
+      box.appendChild(node);
+    });
+    return box;
+  }
+
+  /** **жирный**, `моно`, ссылки [текст](https://…) — остальное остаётся текстом. */
+  function mdInline(node, s) {
+    var re = /(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+    var at = 0, m;
+    while ((m = re.exec(s))) {
+      if (m.index > at) node.appendChild(document.createTextNode(s.slice(at, m.index)));
+      if (m[2] !== undefined) node.appendChild(el("b", null, m[2]));
+      else if (m[4] !== undefined) node.appendChild(el("code", null, m[4]));
+      else {
+        var a = el("a", "lnk", m[6]);
+        a.href = m[7]; a.target = "_blank"; a.rel = "noreferrer";
+        node.appendChild(a);
+      }
+      at = m.index + m[0].length;
+    }
+    if (at < s.length) node.appendChild(document.createTextNode(s.slice(at)));
+  }
+
+  /** «только что» / «3 ч назад» / «2 дн назад» — по времени последней успешной проверки. */
+  function updAgo(iso) {
+    var t = Date.parse(iso || "");
+    if (isNaN(t)) return "—";
+    var min = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (min < 2) return "только что";
+    if (min < 90) return min + " мин назад";
+    var h = Math.round(min / 60);
+    if (h < 48) return h + " ч назад";
+    return Math.round(h / 24) + " дн назад";
   }
 
   function updDialog() {
@@ -3281,6 +5923,8 @@
       U.got = msg.got || U.got;
       U.total = msg.total || U.total;
       U.speed = msg.speed || 0;
+      if (msg.attempts) U.attempts = msg.attempts;
+      if (msg.resumed !== undefined && msg.resumed !== null) U.resumed = msg.resumed;
       if (U.total) prog(U.got / U.total);
       updPaint();
     });
@@ -3298,7 +5942,14 @@
     // Главная экран тоже «приложение», и наезд на нём виден не хуже: заголовок с версией,
     // четыре кнопки, сетка клавиш и подвал со ссылкой на Telegram. Раньше мерились только
     // ряды IDE, поэтому жалоба «в приложении ничего не изменилось» оставалась без цифр.
-    ".hero-top", ".hero-actions", ".hero-keys", ".home-foot"];
+    ".hero-top", ".hero-actions", ".hero-keys", ".home-foot",
+    // Четвёртая оболочка — «Аудит»: у неё свой ряд кнопок (.abar), и на узком окне он
+    // переносится так же, как док. Без замера жалоба «наехал и там» осталась бы без цифр.
+    ".audit .abar",
+    // Ряд кнопок-переходов в помощнике: он виден только когда окно открыто, и ряды дока
+    // его не заменяют — при битом цвете их просто нет в DOM. Подвал окна — то же самое:
+    // именно ссылка на Telegram без класса раздула его до 145 px и уткнула кнопки в край.
+    ".dialog .hacts", ".dialog .foot"];
 
   function layoutName(k) {
     if (k.id) return "#" + k.id;
@@ -3459,21 +6110,197 @@
     },
     // Вкладка «Градиент»: патч {stops:[...]} или {a,b,text,lower} -> пересчёт и перекраска экрана.
     // a и b — это первый и последний опорный цвет: вызовы rev7 продолжают работать как раньше.
+    // {tpl:3} или {tpl:"Portal"} — взять набор опор из вкладки «Шаблоны» (src/gradient.js).
     // 'copy' — то же, что кнопка «Копировать». Возвращает и цифры, и проверку, что DOM
     // сошёлся со счётом (domSync): selftest смотрит именно на них.
     gradient: function (patch) {
       if (patch === "copy") return gradCopy();
-      var st = gradPut(patch && typeof patch === "object" ? patch : null);
+      var G = root.RuinGradient;
+      var p = patch && typeof patch === "object" ? patch : null;
+      var tplErr = "";
+      if (p && p.tpl !== undefined) {
+        var found = G && G.preset ? G.preset(p.tpl) : null;
+        if (!found) tplErr = "нет такого шаблона: " + p.tpl;
+        else p = { stops: found.stops.slice(), pos: found.pos ? found.pos.slice() : null };
+      }
+      var st = gradPut(p);
       var r = gradResult(st);
       if (gradUI) gradUI.sync(true);
       var gout = document.querySelector(".grad .gout");
+      var hit = gradTplMatch(st);
       return {
-        ok: r.ok, a: st.a, b: st.b, stops: st.stops.slice(), count: st.stops.length,
+        ok: r.ok && !tplErr, a: st.a, b: st.b, stops: st.stops.slice(), count: st.stops.length,
+        pos: st.pos ? st.pos.slice() : null,
         lower: st.lower, text: st.text, format: r.format, escape: r.escape,
+        tpl: hit ? hit.name : "", tplKind: hit ? hit.kind : "", tplN: G && G.presets ? G.presets().length : 0,
         out: r.out, hex: r.hex, mm: r.mm, alt: r.alt, units: r.units, chars: r.chars, codes: r.codes,
-        first: r.first, last: r.last, error: r.error || "",
+        first: r.first, last: r.last, error: tplErr || r.error || "",
         screen: !!gout, domSync: !!gout && gout.value === r.out,
       };
+    },
+    // Вкладка «Аудит»: {run:1} — собрать паспорт синхронно, {shell:1} — переключиться,
+    // {query:"..."} — поиск, {export:"md"|"json"} — вернуть текст отчёта (без скачивания),
+    // {jump:"me/x/Foo.class"} — переход к объявлению. Без аргумента — только сказать, что видно.
+    audit: function (opt) {
+      opt = opt || {};
+      // home: выйти на главный экран и посмотреть, что кнопка «Проверка плагина на
+      // вредоносный код» там есть. click:1 — нажать её по-настоящему, как делает человек.
+      var home = null;
+      if (opt.home) {
+        goHomeScreen();
+        var hb = document.getElementById("homeAudit");
+        home = { found: !!hb, label: hb ? (hb.textContent || "").trim() : "", hero: !!document.querySelector(".hero-actions") };
+        if (hb && opt.click) hb.click();
+      }
+      if (opt.shell) setShell("audit");
+      if (opt.run) auditRun({ sync: true, bytes: opt.bytes, name: opt.name, render: false });
+      // diffSelf — сравнение архива с самим собой: честная проверка, что diff не выдумывает
+      // изменения. Настоящая пара «подозрительный ↔ официальный» проверяется юнит-тестом.
+      if (opt.diffSelf && AUD.rep && S.bytes) auditOther(S.bytes, S.name || "archive");
+      if (typeof opt.query === "string") {
+        AUD.query = opt.query;
+        if (AUD.rows) AUD.hits = AA() ? AA().search(AUD.rows, opt.query, 300) : null;
+      }
+      // scan — медленный слой: чанками декомпилируем открытые классы и ищем по исходнику.
+      if (opt.scan) auditScan(String(opt.scan));
+      // Экран читаем после перерисовки: иначе selftest мерил бы прошлую оболочку и
+      // никогда бы не увидел ни таблицы, ни вердикта.
+      if (opt.render) show();
+      var r = AUD.rep ? {
+        level: AUD.rep.verdict.level, score: AUD.rep.verdict.score,
+        caps: AUD.rep.verdict.caps, evid: AUD.rep.verdict.evid,
+        reasons: (AUD.rep.verdict.reasons || []).slice(),
+      } : null;
+      var out = {
+        shell: S.shell, has: !!AUD.rep, name: AUD.rep ? AUD.rep.name : "",
+        classes: AUD.rep ? AUD.rep.classes : 0, entries: AUD.rep ? AUD.rep.entries : 0,
+        sha256: AUD.rep ? AUD.rep.sha256 : "", ms: AUD.ms, err: AUD.err,
+        nested: AUD.rep ? (AUD.rep.nested || []).length : 0,
+        ioc: AUD.rep ? (AUD.rep.ioc || []).length : 0,
+        b64: AUD.rep ? (AUD.rep.b64 || []).length : 0,
+        flags: AUD.rep ? Object.keys(AUD.rep.flags || {}) : [],
+        verdict: r, diff: AUD.diff ? {
+          added: AUD.diff.added.length, removed: AUD.diff.removed.length,
+          changed: AUD.diff.changed.length, summary: AUD.diff.summary.slice(), identicalBytes: AUD.diff.identicalBytes,
+        } : null,
+        hits: AUD.hits ? { total: AUD.hits.total, rows: AUD.hits.rows.length, need: AUD.hits.need || "", src: !!AUD.hits.src } : null,
+        scan: AUD.scan ? { on: !!AUD.scan.on, done: AUD.scan.done, total: AUD.scan.total, q: AUD.scan.q } : null,
+        // target — первая ссылка «признак → класс», чтобы самопроверка могла нажать её по-настоящему,
+        // не угадывая имя класса в открытом jar.
+        target: AUD.rep ? auditTarget(AUD.rep) : "",
+        ownHits: AUD.rep ? auditOwnHits(AUD.rep) : 0,
+        cfg: auditCfg(),
+        screen: !!document.querySelector(".audit"),
+        screenRows: document.querySelectorAll(".audit table.t tr").length,
+        screenVerdict: (document.querySelector(".audit .alevel .atag") || {}).textContent || "",
+        screenScore: (document.querySelector(".audit .ascore") || {}).textContent || "",
+        home: home, homeShell: S.shell,
+      };
+      if (opt.export) {
+        var A2 = AA();
+        var text = AUD.rep ? (opt.export === "json" ? JSON.stringify(AUD.rep) : A2.toMarkdown(AUD.rep)) : "";
+        out.exportLen = text.length;
+        out.exportHead = text.slice(0, 240);
+        // хэш и имя ищем по всему тексту: в markdown строка sha256 идёт ниже шапки,
+        // и проверка по первым 240 символам валила бы отчёт, в котором всё на месте.
+        out.exportSha = text.indexOf("sha256") >= 0;
+        // для json проверяем обратимость прямо здесь: текст обязан читаться и давать тот же sha256
+        if (opt.export === "json" && AUD.rep) {
+          try { out.exportParse = JSON.parse(text).sha256 === AUD.rep.sha256; } catch (e) { out.exportParse = false; }
+        }
+      }
+      if (typeof opt.jump === "string") {
+        var jr = auditJump(opt.jump, opt.needle || "");
+        out.jump = jr || { ok: false, none: true };
+        // поле «ok» у самого ответа — чтобы у вызывающего был один понятный признак успеха
+        out.jumpOk = !!(jr && jr.ok);
+      }
+      return out;
+    },
+    // Вкладка «Качество» внутри аудита: {run:1} — разобрать jar синхронно (открытый или
+    // переданный байтами), {home:1,click:1} — нажать настоящую кнопку главного экрана,
+    // {tab:"risk"|"quality"} — переключить вкладку, {export:...} — вернуть текст отчёта.
+    quality: function (opt) {
+      opt = opt || {};
+      var home = null;
+      if (opt.home) {
+        goHomeScreen();
+        var hb = document.getElementById("homeQuality");
+        home = { found: !!hb, label: hb ? (hb.textContent || "").trim() : "", hero: !!document.querySelector(".hero-actions") };
+        if (hb && opt.click) hb.click();
+      }
+      if (opt.tab) AUD.tab = opt.tab === "risk" ? "risk" : "quality";
+      if (opt.shell) setShell("audit");
+      var Q0 = QQ();
+      // Профиль и набор категорий задаём ДО разбора: самопроверка обязана видеть те же
+      // цифры, что видит человек, а не «сначала обычный, потом пересчёт на экране».
+      if (Q0 && typeof opt.profile === "string" && Q0.PROFILE_BY_ID[opt.profile]) QU.profile = opt.profile;
+      if (Q0 && opt.cats === null) QU.cats = null;
+      if (Q0 && Array.isArray(opt.cats)) {
+        var want = {};
+        Q0.CATS.forEach(function (c) { want[c.id] = 0; });
+        opt.cats.forEach(function (id) { if (want[id] != null) want[id] = 1; });
+        QU.cats = want;
+      }
+      qSync();
+      if (opt.run) qualityRun({ sync: true, bytes: opt.bytes, name: opt.name, render: false });
+      if (typeof opt.query === "string") QU.query = opt.query;
+      if (typeof opt.lvl === "string") QU.lvl = opt.lvl;
+      if (opt.dupe) qDupe(opt.dupe === true ? "strict" : String(opt.dupe));
+      // clear: оставить в списке только текущий разбор — так самопроверка не тащит
+      // за собой синтетическую строку, когда дальше меряет обычный экран.
+      if (opt.clear) { QU.hist = []; if (QU.rep) qRemember(QU.rep, QU.bytes, QU.ms); }
+      if (opt.render) show();
+      var rep = QU.rep, cmp = qCmp();
+      var out = {
+        shell: S.shell, tab: AUD.tab, has: !!rep, name: rep ? rep.name : "", err: QU.err, ms: QU.ms,
+        score: rep ? rep.score : -1, grade: rep ? rep.grade : "", level: rep ? rep.level : "",
+        classes: rep ? rep.stats.classes : 0, ownClasses: rep ? rep.stats.ownClasses : 0,
+        shaded: rep ? rep.stats.shaded : 0, methods: rep ? rep.stats.methods : 0,
+        findings: rep ? rep.findings.length : 0, counts: rep ? rep.counts : null,
+        rules: rep ? rep.rules : null, errors: rep ? rep.errors.slice(0, 5) : [],
+        groups: rep ? rep.groups.map(function (g) { return { id: g.id, title: g.title, short: g.short, score: g.score, lost: g.lost, findings: g.findings.length }; }) : [],
+        fired: rep ? qGroup(rep, QU.query, QU.lvl).map(function (g) { return g.rule; }) : [],
+        profile: (Q0 && Q0.PROFILE_BY_ID[QU.profile]) ? QU.profile : "",
+        profileTitle: rep ? ((rep.profile || {}).title || "") : "",
+        catsOff: rep ? (rep.catsOff || []).length : 0,
+        noScore: rep ? rep.noScore : 0,
+        hist: QU.hist.map(function (h) { return { name: h.name, score: h.rep.score, bytes: h.bytes ? 1 : 0, profile: (h.rep.profile || {}).id }; }),
+        cmp: cmp ? {
+          rows: cmp.rows.length, best: cmp.best, worst: cmp.worst, spread: cmp.spread, avg: cmp.avg,
+          cats: cmp.cats.map(function (c) { return c.short; }),
+          first: cmp.rows.length ? cmp.rows[0].name : "", last: cmp.rows.length ? cmp.rows[cmp.rows.length - 1].name : "",
+        } : null,
+        screen: !!document.querySelector(".audit .qcard"),
+        screenGrade: (document.querySelector(".audit .qgrade") || {}).textContent || "",
+        screenCats: document.querySelectorAll(".audit .qcat").length,
+        screenTabs: document.querySelectorAll(".audit .atab").length,
+        screenActive: (document.querySelector(".audit .atab.active") || {}).textContent || "",
+        screenRing: !!document.querySelector(".audit .qring .qarc"),
+        screenAxes: document.querySelectorAll(".audit .qradar .qax").length,
+        screenTiles: document.querySelectorAll(".audit .qrule").length,
+        screenCmp: document.querySelectorAll(".audit table.qcmp tbody tr").length,
+        screenHist: document.querySelectorAll(".audit table.qhist tbody tr").length,
+        screenOff: document.querySelectorAll(".audit .qcat.qoff").length,
+        screenModes: document.querySelectorAll(".audit .qpb").length,
+        screenModeOn: (document.querySelector(".audit .qpb.on") || {}).textContent || "",
+        home: home,
+      };
+      if (opt.export && rep) {
+        var Q2 = QQ();
+        var text = opt.export === "json" ? JSON.stringify(rep)
+          : opt.export === "cmp" ? (cmp ? Q2.compareMarkdown(cmp) : "")
+            : Q2.toMarkdown(rep);
+        out.exportLen = text.length;
+        out.exportHead = text.slice(0, 200);
+        // для json обратимость проверяем прямо здесь: score обязан читаться из дампа
+        out.exportOk = opt.export === "json"
+          ? (function () { try { return JSON.parse(text).score === rep.score; } catch (e) { return false; } })()
+          : opt.export === "cmp"
+            ? /\|\s*\*\*.+\*\*\s*\|/.test(text) && text.split("\n").filter(function (l) { return /^\|\s*\*\*/.test(l); }).length === (cmp ? cmp.rows.length : 0)
+            : text.indexOf("категорий") >= 0;
+      }
+      return out;
     },
     // --- страница декомпиляции: док, режимы, pills файлов, split, ящик, статус-бар
     ui: function () {
@@ -3652,6 +6479,79 @@
         varlen: String(cssVar("--cur")).length, head: String(cssVar("--cur")).slice(0, 24),
       };
     },
+    // --- свой курсор: состояние и дороги, которые в окне делает мышкой.
+    // Длительные вещи (чтение файла) стартуют и возвращаются отдельно — оболочка промисы не ждёт.
+    cursor: function (op, arg) {
+      if (op === "state") return cursorInfo();
+      if (op === "test") { cursorTestPic(function () { }); return { started: true, busy: CUR.busy }; }
+      if (op === "clear") { cursorClearPic(); return cursorInfo(); }
+      if (op === "set") {
+        if (typeof arg !== "string" || arg.indexOf("data:image/") !== 0) return { ok: false, err: "нужен data:image/…" };
+        cursorLoad(arg, "тест", function (ok, info) {
+          if (ok) CFG.cursor = "img";
+          saveCfg(); applyTheme();
+        });
+        return { started: true, busy: CUR.busy, err: CUR.err };
+      }
+      if (op === "hot") {
+        var C = RC();
+        if (!C) return { ok: false, err: "модуль не загружен" };
+        CFG.cursorHotX = C.clampFrac((arg || {}).fx); CFG.cursorHotY = C.clampFrac((arg || {}).fy);
+        saveCfg(); applyTheme();
+        return cursorInfo();
+      }
+      if (op === "block") {
+        setPage = "Курсор";
+        openSettings("Курсор");
+        return {
+          open: !$("overlay").hidden, rows: document.querySelectorAll(".dialog .row").length,
+          prev: document.querySelectorAll(".dialog .curprev").length,
+          // Сегмент «свой» в ряду «Форма»: без него до картинки не добраться, а rows и prev
+          // его не показывают — блок-то появляется только когда форма уже выбрана.
+          forms: Array.prototype.filter.call(document.querySelectorAll(".dialog button"), function (b) {
+            return b.textContent === "свой";
+          }).length,
+          kind: CFG.cursor,
+          picks: Array.prototype.filter.call(document.querySelectorAll(".dialog button"), function (b) {
+            return b.textContent === "Загрузить картинку…";
+          }).length,
+          input: !!$("curFile"),
+        };
+      }
+      if (op === "form") {
+        CFG.cursor = String(arg || "thin");
+        saveCfg(); applyTheme();
+        // Как при настоящем клике по сегменту: окно на этой странице перерисовывается,
+        // иначе самопроверка меряла бы DOM, которого пользователь не видит.
+        if (!$("overlay").hidden && setPage === "Курсор") openSettings();
+        return { kind: CFG.cursor, cur: cursorInfo() };
+      }
+      return { started: false, op: op };
+    },
+    // --- помощник: окно, поиск, переходы. helpAct возвращает то, что получилось, —
+    // так самопроверка видит мёртвую кнопку.
+    help: function (op, arg) {
+      var H = RH();
+      op = String(op || "state");
+      if (op === "state") return helpInfo();
+      if (op === "open") {
+        var ok = openHelp(typeof arg === "string" ? arg : "");
+        return { opened: ok, info: helpInfo() };
+      }
+      if (op === "close") { closeSettings(); return { closed: $("overlay").hidden === true }; }
+      if (op === "go") { helpGo(String(arg || "")); return helpInfo(); }
+      if (op === "group") { helpUI.group = String(arg || ""); helpUI.q = ""; buildHelp(); return helpInfo(); }
+      if (op === "find") {
+        helpUI.q = String(arg || "");
+        var ids = helpFind().map(function (t) { return t.id; });
+        if (helpUI.ui) helpSync();
+        return { q: helpUI.q, n: ids.length, first: ids[0] || "", ids: ids.join(",") };
+      }
+      if (op === "act") return helpAct((arg || {}).op, (arg || {}).arg, (arg || {}).dry);
+      if (op === "checklist") return { items: H ? H.checklist(helpState()) : [], state: helpState() };
+      if (op === "stats") return H ? H.stats() : { topics: 0, groups: 0, steps: 0 };
+      return { started: false, op: op };
+    },
     setOption: function (k, v) {
       if (DEFAULTS[k] === undefined) return null;
       CFG[k] = v; applyTheme(); saveCfg();
@@ -3689,6 +6589,21 @@
       if (op === "check") { updCheck(true); return { started: true }; }
       if (op === "download") { updDownload(); return { started: true }; }
       if (op === "apply") { updApply(); return { started: true }; }
+      if (op === "rollback") { updRollback(); return { started: true, note: U.note }; }
+      if (op === "pending") { updPending(); return { started: true }; }
+      if (op === "pick") { updPick((arg && arg.tag) || ""); return { started: true, want: (arg && arg.tag) || "" }; }
+      // Список версий рисуется только в открытом окне, поэтому снимок берём оттуда же.
+      if (op === "history") {
+        updDialog();
+        var rows = Array.prototype.slice.call(document.querySelectorAll("#updBody .hrow"));
+        return {
+          rows: rows.length,
+          tags: rows.map(function (r) { var b = r.querySelector(".l b"); return b ? b.textContent : ""; }).join(" "),
+          labels: rows.map(function (r) { var b = r.querySelector("button"); return b ? b.textContent : ""; }).join(" | "),
+          beta: document.querySelectorAll("#updBody .hrow .pill.warn").length,
+          rollback: !!document.querySelector("#updFoot button[data-rb]")
+        };
+      }
       return { started: false, op: op };
     },
     // --- правка
@@ -3969,6 +6884,7 @@
 
   function boot() {
     loadCfg();
+    qLoadCfg();
     S.edit = !!CFG.editDefault;
     $("ver").textContent = R.version;
     $("verChip").textContent = String(R.version).replace("-", " ");
@@ -3982,6 +6898,13 @@
     $("btnCheck").onclick = function () { checkFile(); };
     $("btnClose").onclick = function () { closeArchive(false); };
     $("btnSettings").onclick = function () { openSettings(); };
+    if ($("btnHelp")) $("btnHelp").onclick = function () { goHelp(); };
+    // Картинка своего курсора приходит через обычный <input type="file">: ни одной
+    // новой нативной операции, поэтому код одинаков в браузере, WebView2 и Photino.
+    if ($("curFile")) $("curFile").onchange = function (ev) {
+      cursorSetPic(ev.target.files && ev.target.files[0]);
+      ev.target.value = "";
+    };
     $("btnTheme").onclick = function () { var r = window.RuinApp.cycleTheme(); status("тема: " + r.name); };
     $("btnHome").onclick = function () { status(goHomeScreen()); };
     $("railSearch").onclick = function () { if (!S.arc) { $("file").click(); return; } $("search").focus(); $("search").select(); };
@@ -4043,6 +6966,39 @@
     if ($("smDe")) $("smDe").onclick = function () { setShell("de"); };
     if ($("smProj")) $("smProj").onclick = function () { setShell("proj"); };
     if ($("smGrad")) $("smGrad").onclick = function () { setShell("grad"); };
+    if ($("smAudit")) $("smAudit").onclick = function () { setShell("audit"); };
+    // Файлы для аудита читаем сами: чужой jar не должен подменять открытый архив.
+    ["auditFile", "auditFile2", "qualityFile"].forEach(function (id) {
+      var inp = $(id);
+      if (!inp) return;
+      inp.onchange = function () {
+        var files = inp.files, f = files && files[0];
+        // Для «Качества» выбор из нескольких jar — это сравнение: читаем по очереди,
+        // каждый попадает в историю сессии, и ниже растёт таблица баллов.
+        if (id === "qualityFile" && files && files.length > 1) {
+          var many = Array.prototype.slice.call(files);
+          inp.value = "";
+          qualityFiles(many);
+          return;
+        }
+        inp.value = "";
+        if (!f) return;
+        status("читаю " + f.name + " …");
+        f.arrayBuffer().then(function (buf) {
+          var u8 = new Uint8Array(buf);
+          if (id === "qualityFile") { QU.file = f.name; qualityDo(u8, f.name); show(); return; }
+          if (id === "auditFile") { AUD.file = f.name; auditDo(u8, f.name); show(); status("паспорт: " + f.name + " · " + auditLevel((AUD.rep || {}).verdict || "ok")); }
+          else auditOther(u8, f.name);
+        }).catch(function (e) { AUD.err = "файл не читается: " + ((e && e.message) || e); show(); });
+      };
+    });
+    // Клик по имени класса в исходнике — переход к объявлению (делегирование: строки перерисуются).
+    if ($("pane")) $("pane").addEventListener("click", function (e) {
+      var a = e.target && e.target.closest ? e.target.closest("a.jd") : null;
+      if (!a) return;
+      e.preventDefault();
+      auditJump(a.getAttribute("data-ref") || a.dataset.ref, "");
+    });
     if ($("projNew")) $("projNew").onclick = function () { projWizard(); };
     if ($("projOpen")) $("projOpen").onclick = function () { projFolder(); };
     if ($("projBuild")) $("projBuild").onclick = function () { projBuild(); };
@@ -4064,6 +7020,7 @@
         else if (S.find) { $("find").value = ""; S.find = ""; show(); status("поиск сброшен"); }
         return;
       }
+      if (e.key === "F1") { e.preventDefault(); goHelp(); return; }
       if ((e.ctrlKey || e.metaKey) && /^[1-7]$/.test(e.key)) {
         e.preventDefault();
         var t = TABS_ORDER[+e.key - 1];
@@ -4082,6 +7039,8 @@
       }
       if (e.altKey && k === "p") { e.preventDefault(); setShell(S.shell === "proj" ? "de" : "proj"); }
       else if (e.altKey && k === "g") { e.preventDefault(); setShell(S.shell === "grad" ? "de" : "grad"); }
+      else if (e.altKey && k === "a") { e.preventDefault(); setShell(S.shell === "audit" ? "de" : "audit"); }
+      else if (e.altKey && k === "q") { e.preventDefault(); qualityHotkey(); }
       else if ((e.ctrlKey || e.metaKey) && k === "o") { e.preventDefault(); if (S.shell === "proj" && bridge()) { projFolder(); } else { $("file").click(); } }
       else if ((e.ctrlKey || e.metaKey) && e.shiftKey && k === "f") { e.preventDefault(); if (S.arc) { $("search").focus(); $("search").select(); } }
       else if ((e.ctrlKey || e.metaKey) && k === "f" && !e.shiftKey) { e.preventDefault(); $("find").focus(); $("find").select(); }
@@ -4105,18 +7064,25 @@
         window.RUIN_ERRORS.push("promise: " + ((e.reason && e.reason.message) || e.reason || ""));
       }
     });
+    // Картинка своего курсора из настроек дочитывается асинхронно: к первому applyTheme()
+    // её ещё нет, поэтому cursorRestore() перекрашивает курсор сам, когда файл дойдёт.
+    cursorRestore();
     applyTheme();
     if (location.protocol === "file:") $("dropinfo").textContent = "работает с диска, сервер не нужен";
     buildTree();
     show();
     markChips();
-    // Обновления: слушаем прогресс оболочки, вешаем чип и раз в несколько секунд
-    // тихо спрашиваем манифест. Не при каждом запуске подряд — окно должно открыться первым.
+    // Обновления: слушаем прогресс оболочки, вешаем чип. Сначала читаем метку подмены
+    // (если exe обновился в прошлый раз — сказать об этом и предложить откат), потом
+    // тихая проверка: окно должно открыться первым, поэтому с задержкой.
     updWatch();
     var chip = $("updChip");
     if (chip) chip.onclick = function () { updDialog(); };
     updPaint();
-    if (updBridge() && CFG.autoUpdate) setTimeout(function () { updCheck(false); }, 3500);
+    if (updBridge()) {
+      updPending();
+      if (CFG.autoUpdate) setTimeout(function () { updCheck(false); }, 3500);
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

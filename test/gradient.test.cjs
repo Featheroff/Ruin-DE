@@ -244,3 +244,150 @@ test("mini: build() отдаёт третий формат вместе с пе�
   assert.equal(G.build({ stops: ["#54daf4", "#545eb6"], text: "<b>" }).escape, true,
     "в результате видно, экранировали ли");
 });
+
+// --- Шаблоны (вкладка «Шаблоны» на экране «Градиент») -------------------------------------
+// Данные пришли из галереи пресетов RGBirdflop на birdflop.com, поэтому тесты проверяют не
+// «красиво ли», а три вещи: таблица целиком проходит наш потолок опор, позиции не врут
+// интерполяции и ни один шаблон не рассыпается в build().
+
+test("шаблоны: таблица большая, названа и умещается в потолок опор", () => {
+  const ps = G.presets();
+  assert.ok(ps.length >= 60, "шаблонов должно быть «куча», а не три — сейчас " + ps.length);
+  const names = new Set();
+  for (const p of ps) {
+    assert.ok(typeof p.name === "string" && p.name.trim().length > 1, "у шаблона №" + p.i + " обязано быть имя");
+    assert.ok(!names.has(p.name.toLowerCase()), "двойник в таблице: " + p.name);
+    names.add(p.name.toLowerCase());
+    assert.ok(p.count >= 2 && p.count <= G.MAXSTOPS, p.name + ": опор " + p.count + " — вне 2…" + G.MAXSTOPS);
+    assert.equal(p.bad, 0, p.name + ": все опоры обязаны быть hex, иначе плитка покрасит от чёрного");
+    p.stops.forEach((c) => assert.ok(isHex(c), p.name + ": опора " + c + " не hex"));
+    assert.equal(p.stops.length, p.count);
+    assert.ok(/^#[0-9a-f]{6}$/.test(p.css.match(/#[0-9a-f]{6}/)?.[0] || ""), p.name + ": css обязан содержать hex");
+  }
+  assert.equal(G.preset(0).name, ps[0].name, "первый по номеру — первый в списке");
+  assert.equal(G.preset(-1).name, ps[ps.length - 1].name, "отрицательный номер считает с конца");
+  assert.equal(G.preset("нет такого шаблона"), null, "несовпадение — null, а не первый попавшийся");
+});
+
+test("шаблоны: имя находится без регистра и по части", () => {
+  const a = G.preset("Portal");
+  const b = G.preset("  portal ");
+  assert.ok(a && b && a.name === "Portal", "точное имя и имя с мусором вокруг находят один шаблон");
+  assert.equal(G.preset("Sylveon").count, 5);
+  assert.ok(G.preset("minec").name.toLowerCase().startsWith("minecraft"), "поиск по началу слова");
+});
+
+test("шаблоны: опоры с позициями монотонны, а знак на опоре остаётся её цветом", () => {
+  let withPos = 0, hits = 0;
+  for (const p of G.presets()) {
+    if (!p.pos) continue;
+    withPos++;
+    assert.equal(p.pos.length, p.count, p.name + ": позиций столько же, сколько опор");
+    for (let i = 0; i < p.pos.length; i++) {
+      assert.ok(isFinite(p.pos[i]) && p.pos[i] >= 0 && p.pos[i] <= 100, p.name + ": позиция вне 0…100");
+      if (i) assert.ok(p.pos[i] >= p.pos[i - 1], p.name + ": позиции обязаны расти");
+    }
+    // 101 знак — это ровно проценты 0…100, поэтому целая позиция опоры обязана дать её цвет.
+    const r = G.build({ stops: p.stops, pos: p.pos, text: "A".repeat(101) });
+    assert.ok(r.ok, p.name + ": build обязан сойтись — " + r.error);
+    assert.equal(r.colors[0], p.stops[0], p.name + ": первый знак — первая опора");
+    assert.equal(r.colors[100], p.stops[p.count - 1], p.name + ": последний — последняя");
+    p.stops.forEach(function (c, j) {
+      if (!Number.isInteger(p.pos[j])) return;
+      hits++;
+      assert.equal(r.colors[p.pos[j]], c, p.name + ": знак на позиции " + p.pos[j] + " обязан быть этой опорой");
+    });
+  }
+  assert.ok(withPos >= 5, "неравномерных шаблонов в выборке было больше пяти — сейчас " + withPos);
+  assert.ok(hits >= 20, "проверка «знак на опоре» должна что-то проверить — попаданий " + hits);
+});
+
+test("ramp: без позиций — равные отрезки, как до вкладок «Шаблоны»", () => {
+  const a = ["#54daf4", "#545eb6"], b = ["#ff0000", "#00ff00", "#0000ff"];
+  assert.deepEqual(G.ramp(a, 5), G.ramp(a, 5, null), "null позиций = их отсутствие");
+  assert.deepEqual(G.ramp(a, 5), G.steps(a[0], a[1], 5), "два опорных по-прежнему равны steps()");
+  assert.deepEqual(G.ramp(b, 7), G.ramp(b, 7, [0, 50, 100]), "явные равные позиции дают то же число");
+  assert.deepEqual(G.ramp(b, 7, [50, 0, 100]), G.ramp(b, 7), "убывающий массив позиций отвергается");
+  assert.deepEqual(G.ramp(b, 7, [0, 50]), G.ramp(b, 7), "позиций меньше, чем опор, — считаем по равным");
+});
+
+test("порядок знаков по позиции: разрыв Portal и хвост после последней опоры", () => {
+  const r = G.build({ stops: ["#ff9a00", "#ff5d00", "#0065ff", "#00a2ff"], pos: [0, 49, 51, 100], text: "ABCD" });
+  assert.equal(r.colors[0], "#ff9a00");
+  assert.equal(r.colors[3], "#00a2ff");
+  assert.notEqual(r.colors[1], r.colors[2], "между 49% и 51% — резкая граница, ради этого позиции и нужны");
+  const tail = G.build({ stops: ["#fcd05c", "#c6def1", "#e062a6"], pos: [0, 33.333, 66.667], text: "ABCDE" });
+  assert.equal(tail.colors[3], "#e062a6", "после последней опоры цвет держится, а не усредняется");
+  assert.equal(tail.last, "#e062a6");
+});
+
+test("шаблон применим через stops с суффиксом «@pos» — это тот же результат", () => {
+  const p = G.preset("Portal");
+  const one = G.build({ stops: p.stops, pos: p.pos, text: "Feather Hub" });
+  const two = G.build({ stops: ["#ff9a00@0", "#ff5d00@49", "#0065ff@51", "#00a2ff@100"], text: "Feather Hub" });
+  assert.equal(two.out, one.out, "суффикс в опоре читается, а не ломает цвет");
+  assert.deepEqual(two.stops, p.stops, "в результат уходят чистые hex — поля ввода не видят «@»");
+  assert.equal(two.count, 4);
+});
+
+test("css-превью плитки: непрерывный переход по тем же опорам", () => {
+  const p = G.preset("Soft Rainbow");
+  assert.ok(p.css.startsWith("linear-gradient(90deg,"), p.css);
+  assert.equal((p.css.match(/#[0-9a-f]{6}/g) || []).length, p.count, "каждая опора видна в превью");
+  assert.ok(p.css.includes("0%") && p.css.includes("100%"), "края обязаны быть на местах");
+  const cut = G.preset("Portal").css;
+  assert.ok(cut.includes("#ff5d00 49%") && cut.includes("#0065ff 51%"), "граница из позиций попадает в css: " + cut);
+  assert.equal(G.css([]), "");
+  assert.equal(G.css(["#54daf4"]), "linear-gradient(90deg,#54daf4,#54daf4)", "одна опора — ровная полоска");
+  assert.equal(G.css(["red", "#545eb6"]), "linear-gradient(90deg,#000000 0%,#545eb6 100%)",
+    "битый цвет красится от чёрного — ровно как ramp(), а не роняет превью");
+});
+
+test("группы шаблонов: чипы считают то, что реально есть в таблице", () => {
+  const ks = G.kinds();
+  assert.ok(ks.length >= 4, "групп хотя бы четыре");
+  const sum = ks.reduce((n, k) => n + k.n, 0);
+  assert.equal(sum, G.presets().length, "сумма по группам = всё число шаблонов");
+  const have = G.presets().map((p) => p.kind);
+  ks.forEach((k) => assert.ok(have.indexOf(k.k) >= 0, k.k + ": группа без шаблонов"));
+  assert.ok(ks.every((k) => k.label && k.label === k.label.trim()), "у группы есть подпись");
+});
+
+/* ------------------------------------------------------------ экран: контракт разметки */
+
+const fs = require("node:fs");
+const path = require("node:path");
+const DE = path.resolve(__dirname, "..");
+const srcFile = (p) => fs.readFileSync(path.join(DE, p), "utf8");
+const appJs = srcFile("src/app.js");
+const pageHtml = srcFile("index.html");
+
+test("экран: секция «Шаблоны» собрана и каждый её класс описан в CSS", () => {
+  assert.ok(pageHtml.includes('<script src="src/gradient.js"></script>'), "в index.html нет тега скрипта");
+  assert.ok(pageHtml.indexOf("src/gradient.js") < pageHtml.indexOf("src/app.js"), "движок должен грузиться до экрана");
+  const sec = appJs.slice(appJs.indexOf('var tsec = el("div", "gtpl")'));
+  assert.ok(sec.length > 500 && sec.includes("gtpl-grid"), "секция шаблонов в app.js не найдена");
+  // Каждый класс секции обязан иметь своё правило в CSS. Сверяется по префиксу селектора, а не
+  // по подстроке: «gtpl-n» иначе нашёлся бы внутри «gtpl-name».
+  const hasRule = (c) => [" {", ":", ".", "["].some((suf) => pageHtml.includes(".grad ." + c + suf));
+  ["gtpl", "gtpl-head", "gtpl-n", "gtpl-rand", "gtpl-note", "gtpl-tools", "gtpl-q", "gtpl-clear",
+    "gtpl-kinds", "gtpl-kind", "gtpl-kind-l", "gtpl-kind-n", "gtpl-grid", "gtpl-card", "gtpl-bar",
+    "gtpl-name", "gtpl-meta", "gtpl-none"]
+    .forEach((c) => {
+      assert.ok(hasRule(c), "." + c + " есть в JS, но не в CSS");
+    });
+  assert.ok(!hasRule("gtpl-car"), "проверка селектора должна различать похожие имена");
+  // name/meta — блоки: на flex text-overflow не работает (ловушка из rev10).
+  assert.match(pageHtml, /\.grad \.gtpl-name \{ display: block;[^}]*text-overflow: ellipsis/, "имя плитки не обрезается");
+  assert.match(pageHtml, /\.grad \.gtpl-clear\[hidden\] \{ display: none; \}/, "кнопка «Снять фильтр» не прячется через hidden");
+});
+
+test("экран: RuinApp.gradient отдаёт самопроверке поля шаблонов", () => {
+  const api = appJs.slice(appJs.indexOf('gradient: function (patch) {'));
+  assert.ok(api.length > 500, "RuinApp.gradient не найден");
+  ["tplErr", "G.preset", "pos:", "tpl:", "tplKind:", "tplN:", "domSync"].forEach((k) => {
+    assert.ok(api.slice(0, 2600).includes(k), "RuinApp.gradient не отдаёт поле " + k);
+  });
+  assert.ok(appJs.includes("function gradTplMatch"), "нет сопоставления текущих опор с плиткой");
+  assert.ok(appJs.includes("function gradUseTpl"), "нет применения шаблона из API");
+});

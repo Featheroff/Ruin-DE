@@ -157,15 +157,27 @@ test("команда самопроверки несёт те поля, кото
 test("версия сборки одинаковая в обоих проектах и на странице", () => {
   const v = (cs) => (cs.match(/<InformationalVersion>([^<]+)</) || [])[1];
   assert.equal(v(csLinux), v(csWin), "версия Linux-оболочки разошлась с Windows");
-  // С rev Alpha ревизия — не только число: ядро 1.2.0, стадия словом (Alpha/Beta/rc)
-  // или прежний счётчик revN. Оба варианта канал обновлений умеет сравнивать.
+  // С rev Alpha ревизия — не только число: ядро (0.1.1 → 0.2.1), стадия словом
+  // (Alpha/Beta/RC/Ready) или прежний счётчик revN. Оба варианта канал обновлений умеет сравнивать.
   assert.match(v(csWin), /^\d+\.\d+\.\d+ rev[\s._-]?(?:\d+|[A-Za-z]+)$/, "формат версии: ядро + ревизия (число или стадия)");
   const chip = (read("index.html").match(/id="verChip">([^<]+)</) || [])[1];
   assert.equal(chip, v(csWin), "чип в шапке и версия exe расходятся");
+  // Установщик — ещё одно место версии: в «Установке и удалении программ» и в свойствах
+  // файла не должно быть другой строки, чем в чипе приложения.
+  const iss = read("installer/Ruin-DE.iss");
+  assert.equal((iss.match(/^#define MyAppVersion\s+"(.+)"$/m) || [])[1], v(csWin),
+    "MyAppVersion в установщике отстала от версии exe");
+  // Стадия словом обязана быть той, которую Updater знает: незнакомое слово StageNum считает
+  // самой ранней сборкой (-4), и тогда свежий релиз не предложил бы себя как обновление.
+  const stage = (v(csWin).match(/rev[\s._-]*([A-Za-z]+)$/) || [])[1];
+  if (stage) {
+    assert.ok(read("app/Updater.cs").includes('case "' + stage.toLowerCase() + '":'),
+      "стадия «" + stage + "» не описана в Updater.StageNum — канал обновлений посчитает её самой ранней сборкой");
+  }
   const [core, tail] = v(csWin).split(" ");
-  // Модули пишут ревизию слитно: «0.1.1 rev10» → 0.1.1-rev10, «1.2.0 rev Alpha» → 1.2.0-revAlpha.
+  // Модули пишут ревизию слитно: «0.1.1 rev10» → 0.1.1-rev10, «0.2.1 rev Ready» → 0.2.1-revReady.
   const want = core.replace(/\./g, "\\.") + "-rev" + tail.replace(/^rev\s*/i, "");
-  for (const f of ["src/engine.js", "src/gradient.js", "src/project.js"]) {
+  for (const f of ["src/engine.js", "src/gradient.js", "src/project.js", "src/audit.js", "src/quality.js", "src/cursor.js", "src/helper.js"]) {
     assert.match(read(f), new RegExp(want), f + ": версия модуля отстала");
   }
 });

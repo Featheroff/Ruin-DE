@@ -82,6 +82,16 @@ namespace RuinDE
         public bool Update;
         public bool UpdateApply;
         public bool UpdateCheckOnly;
+        /// <summary>Проверка с бета-каналом: prerelease считается «доступным обновлением».</summary>
+        public bool UpdateBeta;
+        /// <summary>Вернуть Ruin-DE.exe.old вместо установки скачанного.</summary>
+        public bool UpdateRollback;
+        /// <summary>Прочитать метку подмены (--update-pending): следующий запуск после подмены.</summary>
+        public bool UpdatePending;
+        /// <summary>Тег, который надо выбрать из списка релизов вручную (--update-pick).</summary>
+        public string UpdatePick = "";
+        /// <summary>Сколько часов кэш манифеста считается свежим (--maxage, 0 — всегда в сеть).</summary>
+        public double UpdateMaxAge = -1;
         public string Expect = "";
         public string UpdateRepo = "";
         public string UpdateApi = "";
@@ -106,6 +116,11 @@ namespace RuinDE
                 if (L == "--update") { o.Update = true; continue; }
                 if (L == "--update-check") { o.Update = true; o.UpdateCheckOnly = true; continue; }
                 if (L == "--update-apply") { o.Update = true; o.UpdateApply = true; continue; }
+                if (L == "--update-rollback") { o.Update = true; o.UpdateRollback = true; continue; }
+                if (L == "--update-pending") { o.Update = true; o.UpdatePending = true; continue; }
+                if (L == "--update-pick" && i + 1 < args.Length) { o.Update = true; o.UpdatePick = args[++i]; continue; }
+                if (L == "--update-beta") { o.Update = true; o.UpdateBeta = true; continue; }
+                if (L == "--maxage" && i + 1 < args.Length) { double.TryParse(args[++i], out o.UpdateMaxAge); continue; }
                 if (L == "--expect" && i + 1 < args.Length) { o.Expect = args[++i]; continue; }
                 if (L == "--repo" && i + 1 < args.Length) { o.UpdateRepo = args[++i]; o.Update = true; continue; }
                 if (L == "--api" && i + 1 < args.Length) { o.UpdateApi = args[++i]; o.Update = true; continue; }
@@ -319,18 +334,27 @@ namespace RuinDE
         /// Обновления. Итог — ответ на id, а прогресс идёт отдельными сообщениями t='upd':
         /// загрузка длится минуты, держать промис из-за каждой строчки нельзя.
         /// Страница слушает их через RUIN.on, поэтому чип в шапке живой и без своего запроса.
+        /// Аргументы операции лежат в msg.a: tag (выбор версии из списка), beta, maxAgeHours
+        /// — иначе страница не смогла бы ни попросить конкретный релиз, ни сказать
+        /// «не ходи в GitHub на каждом запуске».
         /// </summary>
         private async Task ReplyUpd(JsonElement msg)
         {
             string id = Str(msg, "id") ?? "";
             string op = Str(msg, "op") ?? "";
             string repo = Str(msg, "repo") ?? "";
+            JsonElement a = msg.TryGetProperty("a", out var x) ? x : default;
+            string tag = Arg(a, "tag");
+            bool beta = Arg(a, "beta", false);
+            double maxAge = Arg(a, "maxAgeHours", -1);
             object res;
             try
             {
                 switch (op)
                 {
-                    case "check": res = await Updater.CheckAsync(repo); break;
+                    case "check": res = await Updater.CheckAsync(repo, beta, maxAge); break;
+                    case "pick": res = Updater.Pick(tag, repo); break;
+                    case "pending": res = Updater.Pending(); break;
                     case "download": res = await Updater.DownloadAsync(p => SendAsync(p), repo); break;
                     case "status": res = Updater.Status(repo); break;
                     case "cancel": res = Updater.Cancel(); break;
@@ -338,6 +362,16 @@ namespace RuinDE
                         OpenExternal(Updater.Page);
                         res = Updater.Status(repo);
                         break;
+                    case "rollback":
+                        res = await Updater.RollbackAsync(Updater.ApplyArgs);
+                        await SendReply(id, res);
+                        if (Updater.State == "applied")
+                        {
+                            Log.Write("обновления: закрываемся ради отката");
+                            await Task.Delay(300);
+                            Environment.Exit(0);
+                        }
+                        return;
                     case "apply":
                         res = await Updater.ApplyAsync(Updater.ApplyArgs);
                         await SendReply(id, res);
@@ -358,6 +392,51 @@ namespace RuinDE
                 Log.Write("upd " + op + " упал: " + ex.Message);
             }
             await SendReply(id, res);
+        }
+
+        /// <summary>Чтение одного поля из msg.a: поле может отсутствовать целиком.</summary>
+        private static string Arg(JsonElement a, string key)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object) return "";
+                return a.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            }
+            catch { return ""; }
+        }
+
+        private static bool Arg(JsonElement a, string key, bool dflt = false)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object) return dflt;
+                if (!a.TryGetProperty(key, out var v)) return dflt;
+                if (v.ValueKind == JsonValueKind.True) return true;
+                if (v.ValueKind == JsonValueKind.False) return false;
+                if (v.ValueKind == JsonValueKind.Number) return v.GetDouble() > 0;
+                if (v.ValueKind == JsonValueKind.String)
+                {
+                    string s = (v.GetString() ?? "").Trim();
+                    return s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase);
+                }
+                return dflt;
+            }
+            catch { return dflt; }
+        }
+
+        private static double Arg(JsonElement a, string key, double dflt)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object) return dflt;
+                if (!a.TryGetProperty(key, out var v)) return dflt;
+                if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
+                if (v.ValueKind == JsonValueKind.String &&
+                    double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double d)) return d;
+                return dflt;
+            }
+            catch { return dflt; }
         }
 
         /* --------------------------------------------- проектный мост: диск и процессы */
@@ -1379,9 +1458,10 @@ namespace RuinDE
     kill: function (key) { return ask('proc', { op: 'kill', key: String(key) }, null, 10000); },
     // Обновления: итог операции — промис, прогресс загрузки приходит отдельными t='upd'
     // и уходит в watchers (RUIN.on). Для download таймаут ставят 0: файл может идти минуты.
+    // Второй аргумент уезжает целиком в msg.a: там tag выбранной версии, beta и maxAgeHours.
     update: function (op, args, timeoutMs) {
       var a = args || {};
-      return ask('upd', { op: op, repo: String(a.repo || '') }, null, timeoutMs === 0 ? 0 : (timeoutMs || 45000));
+      return ask('upd', { op: op, repo: String(a.repo || ''), a: a }, null, timeoutMs === 0 ? 0 : (timeoutMs || 45000));
     },
     on: function (fn) {
       watchers.push(fn);
@@ -1627,6 +1707,7 @@ namespace RuinDE
             public object exports { get; set; }
             public object consoleErrors { get; set; }
             public object env { get; set; }
+            public object verOrder { get; set; }
             public object themes { get; set; }
             public object defaultTheme { get; set; }
             public object stateMigrated { get; set; }
@@ -1642,6 +1723,11 @@ namespace RuinDE
             public object gradLeft { get; set; }
             public object gradAdd { get; set; }
             public object gradDel { get; set; }
+            public object gradTpl { get; set; }
+            public object gradTplClick { get; set; }
+            public object gradTplFind { get; set; }
+            public object gradTplShot { get; set; }
+            public object gradTplBack { get; set; }
             public object gradMm { get; set; }
             public object gradMmEsc { get; set; }
             public object gradMmRaw { get; set; }
@@ -1652,9 +1738,37 @@ namespace RuinDE
             public object homeBtn { get; set; }
             public object layoutRows { get; set; }
             public object layoutGrad { get; set; }
+            public object layoutHelp { get; set; }
             public object layoutSweep { get; set; }
+            public object audit { get; set; }
+            public object auditHome { get; set; }
+            public object auditHotkey { get; set; }
+            public object auditVerdict { get; set; }
+            public object auditExport { get; set; }
+            public object auditDiff { get; set; }
+            public object auditJump { get; set; }
+            public object auditQuery { get; set; }
+            public object auditScan { get; set; }
+            public object quality { get; set; }
+            public object qualityHome { get; set; }
+            public object qualityScreen { get; set; }
+            public object qualityMode { get; set; }
+            public object qualityCmp { get; set; }
+            public object qualityFind { get; set; }
+            public object qualityExport { get; set; }
+            public object qualityHotkey { get; set; }
             public object classJar { get; set; }
             public object cursor { get; set; }
+            public object cursorImg { get; set; }
+            public object cursorHot { get; set; }
+            public object cursorFall { get; set; }
+            public object cursorNone { get; set; }
+            public object cursorBlock { get; set; }
+            public object help { get; set; }
+            public object helpFind { get; set; }
+            public object helpActs { get; set; }
+            public object helpCard { get; set; }
+            public object helpSearch { get; set; }
             public object settings { get; set; }
             public object edit { get; set; }
             public object caretEdit { get; set; }
@@ -1693,6 +1807,11 @@ namespace RuinDE
             public string motionSkipped { get; set; }
             public object updateUi { get; set; }
             public object updateLive { get; set; }
+            public object updateHistory { get; set; }
+            /// <summary>Виден ли список версий в прокрутке окна — иначе снимок был бы пустым кадром «до».</summary>
+            public object updateHistView { get; set; }
+            /// <summary>Порядок релизов по убыванию свежести — «1.10.0 1.9.0 0.0.9».</summary>
+            public string updateOrder { get; set; }
             public object closed { get; set; }
             public object stateFile { get; set; }
             public List<string> uiProblems { get; set; }
@@ -1743,15 +1862,48 @@ namespace RuinDE
             catch { return "?"; }
         }
 
-        /// <summary>Новое в 1.2.0 rev Alpha (ядро 0.1.1): темы, курсор, окно настроек, правка, сборка jar,
+        /// <summary>Новое в 0.2.1 rev Alpha (ядро 0.1.1): темы, курсор, окно настроек, правка, сборка jar,
         /// закрытие архива, раскладка страницы как в IDE (док с режимами, split с байткодом, эксплорер слева),
         /// канал обновлений с подменой exe и вкладка «Градиент» — от двух до восьми опорных цветов, формат
-        /// MiniMessage (rev7, rev8, rev9), плавные переходы и замеры дока на реальном экране (rev10).</summary>
+        /// MiniMessage (rev7, rev8, rev9), плавные переходы и замеры дока на реальном экране (rev10).
+        /// Новое в 0.2.1 rev Beta: канал обновлений получил список релизов с выбором версии и откатом,
+        /// докачку по Range с ретраями, честную сверку SHA-256 (digest → sidecar → явная плашка, что не
+        /// сверяли), кэш проверки на сутки с ETag и метку подмены, из которой рождается приветствие
+        /// «обновлено с X на Y». Читать её можно и без окна — режим --update-pending.
+        /// Новое в 0.2.1 rev Ready: в настройках появился «свой» курсор — картинка с диска, которую
+        /// страница вписывает в 96 px, хранит в settings.json и рисует с остриём; и помощник (F1) —
+        /// офлайн-база тем с поиском, советами по текущему состоянию и кнопками-переходами.</summary>
         public static async Task Ui(CoreWebView2 core, Report report, string outDir, bool projBuild = false)
         {
             var bad = new List<string>();
             report.env = await Eval(core, "window.RUIN_ENV||null");
             if (string.IsNullOrEmpty(Str(report.env, "app"))) bad.Add("нет window.RUIN_ENV");
+
+            // Версия (rev Ready): ядро 0.2.1, ревизия — стадия словом. Сравнение решает,
+            // предложит ли канал обновление, поэтому здесь ровно те пять случаев, на которых
+            // можно ошибиться: «0.2.1 rev Ready» обязана быть равна тегу v0.2.1 (иначе свежий
+            // релиз сам себе предлагал бы себя), свежее rc и опубликованного 0.1.1 rev7, но
+            // младше v0.2.2 и любой числовой ревизии того же ядра.
+            bool vSame = Updater.Compare(Host.Version, "v0.2.1") == 0;
+            bool vOverRc = Updater.Compare("0.2.1 rev RC", Host.Version) > 0;
+            bool vOverOld = Updater.Compare("0.1.1 rev7", Host.Version) > 0;
+            bool vUnderCore = Updater.Compare(Host.Version, "v0.2.2") > 0;
+            bool vUnderRev = Updater.Compare(Host.Version, "0.2.1-rev1") > 0;
+            report.verOrder = new JsonObject
+            {
+                ["self"] = Host.Version,
+                ["sameAsTag"] = vSame,
+                ["overRc"] = vOverRc,
+                ["overOldCore"] = vOverOld,
+                ["underNextCore"] = vUnderCore,
+                ["underNextRev"] = vUnderRev,
+            };
+            if (Host.Version != "0.2.1 rev Ready") bad.Add("версия сборки не «0.2.1 rev Ready»: " + Host.Version);
+            if (!vSame) bad.Add("rev Ready не равна тегу v0.2.1 — релиз предлагал бы обновление сам себе: " + Snip(report.verOrder));
+            if (!vOverRc) bad.Add("rev Ready не оказалась свежее rev RC: " + Snip(report.verOrder));
+            if (!vOverOld) bad.Add("ядро 0.2.1 не оказалось свежее опубликованного 0.1.1 rev7: " + Snip(report.verOrder));
+            if (!vUnderCore) bad.Add("v0.2.2 не предлагается как обновление: " + Snip(report.verOrder));
+            if (!vUnderRev) bad.Add("числовая ревизия того же ядра не свежее ready: " + Snip(report.verOrder));
 
             var themes = new Dictionary<string, object>();
             // rev4: obsidian — тема по умолчанию, даже если в настройках лежала старая (миграция один раз).
@@ -1800,6 +1952,54 @@ namespace RuinDE
             if (!(Num(report.cursor, "varlen") > 60 && Str(report.cursor, "cls") == "ccur")) bad.Add("курсор не применился");
             await Eval(core, "RuinApp.setCursor('sys')");
 
+            // rev Ready: свой курсор. Картинку берём не из проводника (его окно модальное и
+            // осталось бы висеть), а по той же дороге: data URL → fit → canvas → настройки → CSS.
+            await Eval(core, "RuinApp.cursor('test')");
+            await Task.Delay(400);
+            report.cursorImg = await Eval(core, "RuinApp.cursor('state')");
+            if (!Truthy(report.cursorImg, "module")) bad.Add("src/cursor.js не дошёл до страницы");
+            if (!Truthy(report.cursorImg, "has") || Num(report.cursorImg, "stored") < 40)
+                bad.Add("картинка курсора не легла в настройки: " + Snip(report.cursorImg));
+            if (Num(report.cursorImg, "anchors") != 9) bad.Add("привязок острия не девять: " + Snip(report.cursorImg));
+            if (Str(report.cursorImg, "head") != "url(data:image/png;bas")
+                bad.Add("в CSS не попала картинка: " + Snip(report.cursorImg));
+            if (Str(report.cursorImg, "pos") == "") bad.Add("остриё не попало в строку курсора");
+            report.cursorHot = await Eval(core, "(function(){RuinApp.cursor('hot',{fx:0.5,fy:0.5});return RuinApp.cursor('state');})()");
+            if (Str(report.cursorHot, "pos") == Str(report.cursorImg, "pos"))
+                bad.Add("клик по превью не двигает остриё: " + Snip(report.cursorHot));
+            // «свой» без картинки — не повод оставлять окно без указателя: проверяем фолбэк.
+            report.cursorFall = await Eval(core, "(function(){RuinApp.cursor('clear');RuinApp.cursor('form','img');return RuinApp.cursor('state');})()");
+            if (!Truthy(report.cursorFall, "ccur") || Str(report.cursorFall, "err") == "")
+                bad.Add("без картинки курсор должен остаться тонким с честной причиной: " + Snip(report.cursorFall));
+            await Eval(core, "RuinApp.cursor('form','thin')");
+
+            // Помощник: окно, база, поиск и каждая кнопка перехода. Мёртвая кнопка здесь
+            // видна как ok:false — тест обязан назвать её op.
+            report.help = await Eval(core, "(function(){RuinApp.help('open');return RuinApp.help('state');})()");
+            if (!Truthy(report.help, "module")) bad.Add("src/helper.js не дошёл до страницы");
+            if (!Truthy(report.help, "open")) bad.Add("окно помощника не открылось: " + Snip(report.help));
+            if (Num(report.help, "topics") < 20) bad.Add("база помощи тоньше двадцати тем: " + Snip(report.help));
+            if (Num(report.help, "rows") < Num(report.help, "topics")) bad.Add("список тем в окне короче базы");
+            if (Num(report.help, "nav") != Num(report.help, "groups") + 1) bad.Add("навигация по группам не сходится: " + Snip(report.help));
+            if (!Truthy(report.help, "search")) bad.Add("в помощнике нет поля поиска");
+            if (Num(report.help, "cardSteps") < 2) bad.Add("карточка темы без шагов: " + Snip(report.help));
+            report.helpFind = await Eval(core, "RuinApp.help('find','курсор')");
+            if (Str(report.helpFind, "first") != "cursor") bad.Add("поиск «курсор» ищет не туда: " + Snip(report.helpFind));
+            report.helpActs = await Eval(core,
+                "(function(){var seen={},out=[];RuinHelp.TOPICS.forEach(function(t){(t.acts||[]).forEach(function(a){" +
+                "if(!seen[a.op]){seen[a.op]=1;var r=RuinApp.help('act',{op:a.op,arg:a.arg,dry:true})||{};" +
+                "out.push({op:a.op,ok:r.ok===true});}});});" +
+                "return {n:out.length,bad:out.filter(function(x){return !x.ok;}).map(function(x){return x.op;}).join(',')};})()");
+            if (Num(report.helpActs, "n") < 8) bad.Add("переходов помощника меньше восьми: " + Snip(report.helpActs));
+            if (!string.IsNullOrEmpty(Str(report.helpActs, "bad"))) bad.Add("мёртвые переходы помощника: " + Str(report.helpActs, "bad"));
+            await Eval(core, "RuinApp.help('close')");
+            // Даже в dry-режиме окно было открыто, а переходы могли оставить оболочку не той.
+            // Возвращаем базовое состояние: иначе последующие проверки редактора и вёрстки
+            // мерили бы не программу, а хвост предыдущего шага.
+            await Eval(core, "(function(){RuinApp.goHome(false);RuinApp.shell('de');RuinApp.mode('src');" +
+                "RuinApp.setBottom(false);RuinApp.editMode(false);RuinApp.tab('src');return 1;})()");
+            await Task.Delay(200);
+
             report.settings = await Eval(core, "RuinApp.settingsOpen()");
             if (!(Num(report.settings, "pages") >= 5 && Num(report.settings, "rows") >= 4 && Truthy(report.settings, "open")))
             {
@@ -1843,6 +2043,12 @@ namespace RuinDE
             report.stateFile = new { chars, dir = UserState.Dir };
             if (chars == 0) bad.Add("settings.json не записан");
 
+            // Порядок релизов проверяем без сети: знаком в сортировке канал переворачивается
+            // молча, и «самый свежий» в окне оказывается самым старым.
+            report.updateOrder = OrderProbe();
+            if (report.updateOrder != "1.10.0 1.9.0 0.0.9")
+                bad.Add("релизы отсортированы не по свежести: " + report.updateOrder);
+
             report.uiProblems = bad;
             report.jarEntries = Num(report.jarBuild, "entries");
             if (report.edited is JsonElement ee &&
@@ -1876,7 +2082,7 @@ namespace RuinDE
             report.projUi = await Eval(core, "(function(){RuinApp.project('open');return RuinApp.project();})()");
             if (Str(report.projUi, "shell") != "proj") bad.Add("не переключился в оболочку проекта: " + Snip(report.projUi));
             if (!Truthy(report.projUi, "bridge")) bad.Add("страница не видит мост fs/proc");
-            if (Num(report.projUi, "switches") != 3) bad.Add("переключатель оболочки — не три кнопки: " + Snip(report.projUi));
+            if (Num(report.projUi, "switches") != 4) bad.Add("переключатель оболочки — не четыре кнопки: " + Snip(report.projUi));
             if (Num(report.projUi, "dockW") < 200 || Num(report.projUi, "dockH") < 60) bad.Add("панель сборки не отрисовалась: " + Snip(report.projUi));
             if (Num(report.projUi, "logChars") < 5) bad.Add("консоль сборки пустая: " + Snip(report.projUi));
 
@@ -2269,6 +2475,105 @@ namespace RuinDE
             if (Num(report.gradDel, "mm") != Num(report.gradDel, "st") || Num(report.gradDel, "mm") != 3)
                 bad.Add("крестик не убрал цвет из MiniMessage-тега: " + Snip(report.gradDel));
 
+            // --- Шаблоны (rev Ready): галерея пресетов RGBirdflop с birdflop.com. Арифметику позиций
+            // считают юнит-тесты (test/gradient.test.cjs), здесь важно то, чего в node нет: сетка
+            // нарисована, клик по плитке меняет поля ввода, а «Portal» приходит в вкладку вместе со
+            // своими 49/51% — без них на сервере граница размажется, и текст будет не тот.
+            report.gradTpl = await Eval(core, @"(function(){var r=RuinApp.gradient({tpl:'Portal',text:'ABCDEFGHIJ'});
+              var g=document.querySelector('.grad');if(!g)return {nograde:1};
+              var on=g.querySelector('.gtpl-card.on');
+              return {ok:r.ok,err:String(r.error||''),tpl:r.tpl,kind:r.tplKind,n:r.tplN,cnt:r.count,
+                      pos:(r.pos||[]).join(','),first:r.first,last:r.last,domSync:r.domSync,
+                      cards:g.querySelectorAll('.gtpl-card').length,on:on?1:0,bars:g.querySelectorAll('.gtpl-bar').length,
+                      chips:g.querySelectorAll('.gtpl-kind').length,
+                      lab:on?String(on.querySelector('.gtpl-name').textContent):'',
+                      mm:(String(r.mm).match(/#[0-9a-fA-F]{6}/g)||[]).join(',')};})()");
+            if (!Truthy(report.gradTpl, "ok") || !string.IsNullOrEmpty(Str(report.gradTpl, "err")))
+                bad.Add("шаблон Portal не применился: " + Snip(report.gradTpl));
+            if (Str(report.gradTpl, "tpl") != "Portal" || Str(report.gradTpl, "kind") != "games")
+                bad.Add("RuinApp.gradient не назвал применённый шаблон: " + Snip(report.gradTpl));
+            if (Num(report.gradTpl, "n") < 60) bad.Add("в галерее меньше 60 шаблонов: " + Snip(report.gradTpl));
+            if (Num(report.gradTpl, "cnt") != 4 || Str(report.gradTpl, "pos") != "0,49,51,100")
+                bad.Add("у Portal потерялись опоры или позиции: " + Snip(report.gradTpl));
+            if (Str(report.gradTpl, "first") != "#ff9a00" || Str(report.gradTpl, "last") != "#00a2ff")
+                bad.Add("концы градиента не равны цветам шаблона: " + Snip(report.gradTpl));
+            if (Str(report.gradTpl, "mm") != "#FF9A00,#FF5D00,#0065FF,#00A2FF")
+                bad.Add("в MiniMessage-тег не лёг весь список цветов шаблона: " + Snip(report.gradTpl));
+            if (!Truthy(report.gradTpl, "domSync")) bad.Add("поле вывода разошлось с движком: " + Snip(report.gradTpl));
+            if (Num(report.gradTpl, "cards") != Num(report.gradTpl, "n") || Num(report.gradTpl, "bars") != Num(report.gradTpl, "n"))
+                bad.Add("сетка шаблонов нарисована не целиком: " + Snip(report.gradTpl));
+            if (Num(report.gradTpl, "chips") < 5) bad.Add("групп у сетки меньше пяти: " + Snip(report.gradTpl));
+            if (!Truthy(report.gradTpl, "on") || Str(report.gradTpl, "lab") != "Portal")
+                bad.Add("плитка применённого шаблона не подсвечена: " + Snip(report.gradTpl));
+
+            // Настоящий клик по другой плитке: positions-без-позиций шаблон обязан очистить pos,
+            // иначе старые проценты дорисовались бы к новым цветам.
+            report.gradTplClick = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {nograde:1};
+              var c=g.querySelector('.gtpl-card[data-i=""3""]');if(!c)return {nocard:1};c.click();var r=RuinApp.gradient(null);
+              var on=g.querySelectorAll('.gtpl-card.on');var f=g.querySelectorAll('.hexin');
+              var same=0;for(var i=0;i<f.length;i++){var v=RuinGradient.hex(f[i].value);if(v&&String(r.stops[i]).toLowerCase()===v)same++;}
+              return {ok:r.ok,tpl:r.tpl,cnt:r.count,pos:(r.pos||[]).join(','),on:on.length,f:f.length,same:same,
+                      domSync:r.domSync,i:+c.dataset.i};})()");
+            if (!Truthy(report.gradTplClick, "ok")) bad.Add("клик по плитке забракован движком: " + Snip(report.gradTplClick));
+            if (string.IsNullOrEmpty(Str(report.gradTplClick, "tpl"))) bad.Add("клик по плитке не применил шаблон: " + Snip(report.gradTplClick));
+            if (Num(report.gradTplClick, "on") != 1 || Num(report.gradTplClick, "i") != 3)
+                bad.Add("после клика подсвечена не та плитка: " + Snip(report.gradTplClick));
+            if (Num(report.gradTplClick, "f") != Num(report.gradTplClick, "cnt"))
+                bad.Add("число полей цвета не совпало с опорами шаблона: " + Snip(report.gradTplClick));
+            if (Num(report.gradTplClick, "same") != Num(report.gradTplClick, "cnt"))
+                bad.Add("поля ввода показывают не цвета шаблона: " + Snip(report.gradTplClick));
+            if (!string.IsNullOrEmpty(Str(report.gradTplClick, "pos")))
+                bad.Add("у шаблона без позиций остались старые проценты: " + Snip(report.gradTplClick));
+            if (!Truthy(report.gradTplClick, "domSync")) bad.Add("вывод после клика разошёлся с DOM: " + Snip(report.gradTplClick));
+
+            // Поиск, группа, «Снять фильтр» и «Случайный» — всё настоящими событиями и кликами.
+            report.gradTplFind = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {nograde:1};
+              var q=g.querySelector('.gtpl-q');if(!q)return {noq:1};
+              function type(v) { q.value = v; q.dispatchEvent(new Event('input', { bubbles: true })); }
+              function cards() { return g.querySelectorAll('.gtpl-card').length; }
+              var chip = g.querySelector('.gtpl-kind[data-k=""rainbow""]'), clr = g.querySelector('.gtpl-clear');
+              // 1) поиск по имени, 2) пустая подборка с подсказкой, 3) «Снять фильтр» виден только с фильтром
+              type('sky'); var sky = cards();
+              type('zzzz'); var none = g.querySelector('.gtpl-none') ? 1 : 0, zero = cards();
+              type('sky'); var clearShown = (clr && !clr.hidden) ? 1 : 0;
+              // 4) группа без поиска: chip-фильтр обязан ужать сетку, но не обнулить её
+              type(''); if (chip) chip.click();
+              var rb = cards(), on = g.querySelector('.gtpl-kind.on');
+              // 5) поиск и группа пересекются по AND — сверяем сетку с независимым счётом из модуля
+              type('sky');
+              var both = cards(), hint = g.querySelector('.gtpl-none') ? 1 : 0;
+              var exp = RuinGradient.presets().filter(function (p) {
+                return p.kind === 'rainbow' && String(p.name).toLowerCase().indexOf('sky') >= 0;
+              }).length;
+              type(''); if (clr) clr.click();
+              var all = cards(), n = RuinApp.gradient(null).tplN;
+              var bad = 0;g.querySelectorAll('.gtpl-card').forEach(function(c){if(String(c.querySelector('.gtpl-bar').style.background).indexOf('linear-gradient')<0)bad++;});
+              var rnd = g.querySelector('.gtpl-rand'); if (rnd) rnd.click();
+              var r = RuinApp.gradient(null);
+              return {sky:sky,none:none,zero:zero,clear:clearShown,rb:rb,both:both,exp:exp,hint:hint,all:all,n:n,bad:bad,
+                      chip:on?String(on.querySelector('.gtpl-kind-l').textContent):'',ok:r.ok,tpl:r.tpl,
+                      kinds:g.querySelectorAll('.gtpl-kind').length};})()");
+            if (Num(report.gradTplFind, "sky") < 2) bad.Add("поиск по имени «sky» не нашёл плиток: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "none") != 1 || Num(report.gradTplFind, "zero") != 0)
+                bad.Add("пустая подборка не показала подсказку: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "clear") != 1) bad.Add("фильтр есть, а кнопки «Снять фильтр» нет: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "rb") < 2 || Num(report.gradTplFind, "rb") >= Num(report.gradTplFind, "all"))
+                bad.Add("чип группы не отфильтровал сетку: " + Snip(report.gradTplFind));
+            // Поиск и группа работают вместе (AND), поэтому «sky» + «радуги» может быть пустым.
+            // Сетка обязана совпасть с независимым подсчётом по данным модуля, а пустота — объяснить себя.
+            if (Num(report.gradTplFind, "both") != Num(report.gradTplFind, "exp"))
+                bad.Add("пересечение поиска и группы разошлось с данными модуля: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "both") == 0 && Num(report.gradTplFind, "hint") != 1)
+                bad.Add("пустое пересечение поиска и группы без подсказки: " + Snip(report.gradTplFind));
+            if (Str(report.gradTplFind, "chip") != "радуги") bad.Add("чип группы не подсвечен как выбранный: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "all") != Num(report.gradTplFind, "n"))
+                bad.Add("«Снять фильтр» не вернул всю подборку: " + Snip(report.gradTplFind));
+            if (Num(report.gradTplFind, "bad") != 0) bad.Add("у части плиток нет превью-полоски: " + Snip(report.gradTplFind));
+            if (!Truthy(report.gradTplFind, "ok") || string.IsNullOrEmpty(Str(report.gradTplFind, "tpl")))
+                bad.Add("кнопка «Случайный» не применила шаблон: " + Snip(report.gradTplFind));
+
+            await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6']})");
+
             // Кнопка «Домой» из вкладки: в rev7 она только ставила флаг, а show() рисовал ту же
             // вкладку. Проверяем настоящим кликом и что на экране действительно главная.
             await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6']})");
@@ -2285,6 +2590,251 @@ namespace RuinDE
             report.gradLeft = await Eval(core, "({grad:!!document.querySelector('.grad'),mode:RuinApp.info().shell})");
             if (Truthy(report.gradLeft, "grad")) bad.Add("экран градиента остался в DOM после возврата в декомпилятор");
             if (Str(report.gradLeft, "mode") != "de") bad.Add("из «Градиента» не вернулись в декомпилятор: " + Snip(report.gradLeft));
+
+            // --- вкладка «Аудит» (0.2.1 rev Alpha). Арифметику вердикта считают юнит-тесты
+            // (test/audit.test.cjs), здесь же проверяется то, что живёт только в окне: экран,
+            // клик «к классу» через настоящий архив и экспорт, который обязан совпасть с паспортом.
+            // Сначала — настоящая кнопка с главного экрана: человек ищет «Проверка плагина на
+            // вредоносный код», а не слово «аудит», и клик по ней обязан сам довести до паспорта.
+            report.auditHome = await Eval(core, @"(function(){var a=RuinApp.audit({home:1,click:1});var h=a.home||{};
+              return {found:h.found===true,label:h.label||'',hero:h.hero===true};})()");
+            if (!Truthy(report.auditHome, "found")) bad.Add("на главном экране нет кнопки проверки на вредоносный код: " + Snip(report.auditHome));
+            if (!Str(report.auditHome, "label", "").Contains("вредоносный")) bad.Add("кнопка проверки называется иначе: " + Snip(report.auditHome));
+            await Task.Delay(700);
+            object landed = await Eval(core, "RuinApp.audit({})");
+            if (Str(landed, "shell") != "audit") bad.Add("кнопка с главного экрана не открыла аудит: " + Snip(landed));
+            if (!Truthy(landed, "has")) bad.Add("кнопка с главного экрана не посчитала паспорт: " + Snip(landed));
+
+            // Горячая клавиша оболочек аудита: Alt+A обязан переключать экран, а список клавиш
+            // — о ней рассказывать. Без строки в настройках человек её просто не находит.
+            object hotkey = await Eval(core, @"(function(){RuinApp.shell('de');
+              document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'a',altKey:true,bubbles:true}));var on=RuinApp.info().shell;
+              document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'a',altKey:true,bubbles:true}));var off=RuinApp.info().shell;
+              RuinApp.settingsOpen('Клавиши');var n=0;document.querySelectorAll('.dialog table.keys tr').forEach(function(r){if(/Alt\+[PGA]/.test(r.textContent))n++;});
+              RuinApp.settingsClose();return {on:on,off:off,listed:n};})()");
+            if (Str(hotkey, "on") != "audit") bad.Add("Alt+A не открывает аудит: " + Snip(hotkey));
+            if (Str(hotkey, "off") != "de") bad.Add("Alt+A не возвращает в декомпилятор: " + Snip(hotkey));
+            if (Num(hotkey, "listed") < 3) bad.Add("в списке клавиш нет Alt+P / Alt+G / Alt+A: " + Snip(hotkey));
+            report.auditHotkey = hotkey;
+
+            report.audit = await Eval(core, "RuinApp.audit({shell:1,run:1,render:1})");
+            if (Str(report.audit, "__err") != null) bad.Add("вкладка «Аудит» упала: " + Str(report.audit, "__err"));
+            if (!Truthy(report.audit, "has")) bad.Add("паспорт не собрался: " + Snip(report.audit));
+            if (!string.IsNullOrEmpty(Str(report.audit, "err"))) bad.Add("паспорт вернул ошибку: " + Str(report.audit, "err"));
+            if (Str(report.audit, "shell") != "audit") bad.Add("оболочка «Аудит» не включилась: " + Snip(report.audit));
+            if (!Truthy(report.audit, "screen")) bad.Add("экран аудита не в DOM: " + Snip(report.audit));
+            if ((Str(report.audit, "sha256") ?? "").Length != 64) bad.Add("sha256 паспорта не 64 знака: " + Snip(report.audit));
+            if (Num(report.audit, "classes") < 1 || Num(report.audit, "entries") < 1) bad.Add("паспорт не насчитал классов: " + Snip(report.audit));
+            if (Num(report.audit, "screenRows") < 5) bad.Add("на экране аудита меньше пяти строк таблиц: " + Snip(report.audit));
+
+            report.auditVerdict = await Eval(core, @"(function(){var a=RuinApp.audit({});var v=a.verdict||{};var c=document.querySelector('.audit .averdict');
+              var tag=(document.querySelector('.audit .alevel .atag')||{}).textContent||'';
+              var shown=(document.querySelector('.audit .ascore')||{}).textContent||'';
+              return {level:v.level||'',score:v.score||0,caps:v.caps||0,evid:v.evid||0,why:(v.reasons||[]).length,
+                      cls:(c&&c.className)||'',tag:tag,shown:shown,eq:String(v.score)===shown,
+                      word:(v.level==='bad'?'опасно':v.level==='watch'?'присмотреться':'чисто')===tag};})()");
+            string lvl = Str(report.auditVerdict, "level") ?? "";
+            if (lvl != "ok" && lvl != "watch" && lvl != "bad") bad.Add("вердикт вне шкалы: " + Snip(report.auditVerdict));
+            if (!Str(report.auditVerdict, "cls", "").Contains("a" + lvl)) bad.Add("карточка вердикта не покрашена по уровню: " + Snip(report.auditVerdict));
+            if (!Truthy(report.auditVerdict, "word")) bad.Add("подпись уровня не соответствует вердикту: " + Snip(report.auditVerdict));
+            if (!Truthy(report.auditVerdict, "eq")) bad.Add("балл на экране не равен баллу паспорта: " + Snip(report.auditVerdict));
+            if (Num(report.auditVerdict, "score") != Num(report.auditVerdict, "caps") + Num(report.auditVerdict, "evid"))
+                bad.Add("балл не сходится с возможностями и доказательствами: " + Snip(report.auditVerdict));
+            if (Num(report.auditVerdict, "why") < 1) bad.Add("в вердикте нет ни одной причины: " + Snip(report.auditVerdict));
+
+            report.auditExport = await Eval(core, @"(function(){var m=RuinApp.audit({export:'md'}),j=RuinApp.audit({export:'json'});
+              return {mdLen:m.exportLen||0,jsonLen:j.exportLen||0,mdSha:!!m.exportSha,jsonSha:!!j.exportSha,
+                      mdName:(m.exportHead||'').indexOf(m.name)>=0,jsonOk:j.exportParse===true,
+                      mdHead:(m.exportHead||'').slice(0,40)};})()");
+            if (Num(report.auditExport, "mdLen") < 400) bad.Add("markdown-отчёт подозрительно короткий: " + Snip(report.auditExport));
+            if (!Truthy(report.auditExport, "mdSha")) bad.Add("в markdown нет sha256: " + Snip(report.auditExport));
+            if (!Truthy(report.auditExport, "jsonSha")) bad.Add("в json нет sha256: " + Snip(report.auditExport));
+            if (!Truthy(report.auditExport, "mdName")) bad.Add("в markdown нет имени файла: " + Snip(report.auditExport));
+            if (!Truthy(report.auditExport, "jsonOk")) bad.Add("json-отчёт не читается обратно или расходится с паспортом: " + Snip(report.auditExport));
+
+            report.auditDiff = await Eval(core, @"(function(){var a=RuinApp.audit({diffSelf:1});var d=a.diff||{};
+              return {added:d.added||0,removed:d.removed||0,changed:d.changed||0,same:d.identicalBytes===true,
+                      sum:(d.summary||[]).join(' ')};})()");
+            if (Num(report.auditDiff, "added") + Num(report.auditDiff, "removed") + Num(report.auditDiff, "changed") != 0)
+                bad.Add("сравнение jar с самим собой нашло изменения: " + Snip(report.auditDiff));
+            if (!Truthy(report.auditDiff, "same")) bad.Add("diff не признал одинаковые байты одинаковыми: " + Snip(report.auditDiff));
+
+            report.auditQuery = await Eval(core, @"(function(){var a=RuinApp.audit({query:'java/lang'});var h=a.hits||{};
+              return {total:h.total||0,rows:h.rows||0,screen:!!document.querySelector('.audit')};})()");
+            if (Num(report.auditQuery, "total") < 1) bad.Add("поиск по пулам не нашёл «java/lang»: " + Snip(report.auditQuery));
+
+            // Медленный слой: чанками декомпилируем классы и ищем по восстановленному исходнику.
+            // Ожидание — как на экране: опрос состояния, а не один длинный вызов.
+            await Eval(core, "RuinApp.audit({shell:1,scan:'class '})");
+            object scan = null;
+            for (int i = 0; i < 150; i++)
+            {
+                await Task.Delay(200);
+                scan = await Eval(core, @"(function(){var a=RuinApp.audit({});var s=a.scan||{},h=a.hits||{};
+                  return {on:s.on===true,done:s.done||0,of:s.total||0,hits:h.total||0,src:h.src===true};})()");
+                if (!Truthy(scan, "on")) break;
+            }
+            report.auditScan = scan;
+            if (Truthy(report.auditScan, "on")) bad.Add("поиск по исходникам не завершился: " + Snip(report.auditScan));
+            if (!Truthy(report.auditScan, "src")) bad.Add("скан не помечает совпадения как найденные в исходнике: " + Snip(report.auditScan));
+            if (Num(report.auditScan, "hits") < 1) bad.Add("в исходниках не нашлось ни одной строки с «class «: " + Snip(report.auditScan));
+            if (Num(report.auditScan, "done") != Num(report.auditScan, "of")) bad.Add("скан прошёл не по всем файлам: " + Snip(report.auditScan));
+
+            report.auditJump = await Eval(core, @"(function(){var t=RuinApp.audit({}).target;var a=RuinApp.audit({jump:t});var j=a.jump||{};var i=RuinApp.info();
+              return {target:t,ok:!!a.jumpOk,line:j.line||0,sel:i.sel,same:i.sel===t,shell:i.shell,
+                      hit:!!document.querySelector('.code .hit')};})()");
+            if (string.IsNullOrEmpty(Str(report.auditJump, "target"))) bad.Add("в паспорте нет ни одного класса для перехода: " + Snip(report.auditJump));
+            if (!Truthy(report.auditJump, "ok")) bad.Add("переход к объявлению не сработал: " + Snip(report.auditJump));
+            if (!Truthy(report.auditJump, "same")) bad.Add("прыжок открыл не тот файл: " + Snip(report.auditJump));
+            if (Str(report.auditJump, "shell") != "de") bad.Add("переход не вернул в декомпилятор: " + Snip(report.auditJump));
+
+            // --- вкладка «Качество» (0.2.1 rev Ready). Правила и арифметику балла считают
+            // test/quality.test.cjs, здесь проверяется только то, что живёт в окне: кнопка с
+            // главного экрана, дашборд (кольцо, радар, плитки), профили, сравнение, фильтр и экспорт.
+            report.qualityHome = await Eval(core, @"(function(){var q=RuinApp.quality({home:1,click:1});var h=q.home||{};
+              return {found:h.found===true,label:h.label||'',hero:h.hero===true,tab:q.tab,screen:q.screen===true};})()");
+            if (!Truthy(report.qualityHome, "found")) bad.Add("на главном экране нет кнопки разбора на качество: " + Snip(report.qualityHome));
+            await Task.Delay(700);
+            object landedQ = await Eval(core, "RuinApp.quality({})");
+            if (Str(landedQ, "tab") != "quality") bad.Add("кнопка с главного экрана не открыла вкладку «Качество»: " + Snip(landedQ));
+            if (!Truthy(landedQ, "has")) bad.Add("кнопка с главного экрана не посчитала разбор: " + Snip(landedQ));
+
+            report.quality = await Eval(core, "RuinApp.quality({shell:1,tab:'quality',run:1,render:1})");
+            if (Str(report.quality, "__err") != null) bad.Add("вкладка «Качество» упала: " + Str(report.quality, "__err"));
+            if (!Truthy(report.quality, "has")) bad.Add("разбор на качество не собрался: " + Snip(report.quality));
+            if (!string.IsNullOrEmpty(Str(report.quality, "err"))) bad.Add("разбор вернул ошибку: " + Str(report.quality, "err"));
+            if (!Truthy(report.quality, "screen")) bad.Add("карточка качества не в DOM: " + Snip(report.quality));
+            if (Num(report.quality, "classes") < 1) bad.Add("разбор не насчитал классов: " + Snip(report.quality));
+            if (Num(report.quality, "screenTabs") != 2) bad.Add("у экрана аудита не две вкладки: " + Snip(report.quality));
+            string qlvl = Str(report.quality, "level") ?? "";
+            if (qlvl != "ok" && qlvl != "info" && qlvl != "warn" && qlvl != "bad") bad.Add("уровень качества вне шкалы: " + Snip(report.quality));
+            if (string.IsNullOrEmpty(Str(report.quality, "grade"))) bad.Add("подпись оценки пустая: " + Snip(report.quality));
+            if (Num(report.quality, "score") < 0 || Num(report.quality, "score") > 100)
+                bad.Add("балл качества вне 0..100: " + Snip(report.quality));
+
+            // Экран обязан показывать ровно то же число, что посчитал движок, и все категории.
+            // Их количество берём из движка, а не литерой: правилу на замену или добавку не
+            // нужно было бы каждый раз править самопроверку.
+            report.qualityScreen = await Eval(core, @"(function(){var q=RuinApp.quality({});var g=document.querySelector('.audit .qgrade');
+              var bad=0,ok=0;(q.groups||[]).forEach(function(x){if(x.score>=0)ok++;else bad++;});
+              return {eq:g?String(q.score.toFixed(1))===g.textContent:false,cls:(g&&g.className)||'',lvl:q.level,
+                      cats:document.querySelectorAll('.audit .qcat').length,rows:document.querySelectorAll('.audit .qrule').length,
+                      groups:(q.groups||[]).length,good:ok,need:((window.RuinQuality||{}).CATS||[]).length,
+                      ring:!!document.querySelector('.audit .qring .qarc'),radar:!!document.querySelector('.audit .qradar .qpoly'),
+                      axes:document.querySelectorAll('.audit .qradar .qax').length,
+                      modes:document.querySelectorAll('.audit .qpb').length,on:(document.querySelector('.audit .qpb.on')||{}).textContent||'',
+                      findings:q.findings,active:(document.querySelector('.audit .atab.active')||{}).textContent||''};})()");
+            if (!Truthy(report.qualityScreen, "eq")) bad.Add("балл на бейдже не равен баллу разбора: " + Snip(report.qualityScreen));
+            if (!Str(report.qualityScreen, "cls", "").Contains(qlvl)) bad.Add("бейдж не покрашен по уровню: " + Snip(report.qualityScreen));
+            if (Num(report.qualityScreen, "need") < 2) bad.Add("движок не назвал список категорий: " + Snip(report.qualityScreen));
+            if (!Truthy(report.qualityScreen, "ring")) bad.Add("кольца балла нет на экране: " + Snip(report.qualityScreen));
+            if (!Truthy(report.qualityScreen, "radar")) bad.Add("радара категорий нет на экране: " + Snip(report.qualityScreen));
+            if (Num(report.qualityScreen, "cats") != Num(report.qualityScreen, "need"))
+                bad.Add("плиток категорий не столько, сколько в движке: " + Snip(report.qualityScreen));
+            if (Num(report.qualityScreen, "axes") != Num(report.qualityScreen, "need"))
+                bad.Add("осей радара не столько, сколько категорий: " + Snip(report.qualityScreen));
+            if (Num(report.qualityScreen, "groups") < 1 || Num(report.qualityScreen, "groups") > Num(report.qualityScreen, "need") ||
+                Num(report.qualityScreen, "good") != Num(report.qualityScreen, "groups"))
+                bad.Add("в отчёте категорий больше, чем в движке, или у части нет оценки: " + Snip(report.qualityScreen));
+            if (Num(report.qualityScreen, "modes") < 2) bad.Add("переключателя профилей на экране нет: " + Snip(report.qualityScreen));
+            if (string.IsNullOrEmpty(Str(report.qualityScreen, "on"))) bad.Add("ни один профиль не помечен как текущий: " + Snip(report.qualityScreen));
+            if (!Str(report.qualityScreen, "active", "").Contains("Качество")) bad.Add("вкладка на экране не активна: " + Snip(report.qualityScreen));
+
+            // Фильтр по уровню: список находок должен сузиться и так же честно возвращаться.
+            report.qualityFind = await Eval(core, @"(function(){
+              var all=RuinApp.quality({query:'',lvl:'',render:1});
+              var bad=RuinApp.quality({lvl:'bad',render:1});
+              var q=RuinApp.quality({query:'thread',lvl:'',render:1});
+              RuinApp.quality({query:'',lvl:'',render:1});
+              return {all:(all.fired||[]).length,badN:(bad.fired||[]).length,qN:(q.fired||[]).length,
+                      rows:document.querySelectorAll('.audit .qrule').length};})()");
+            if (Num(report.qualityFind, "all") < 1) bad.Add("без фильтра список находок пуст: " + Snip(report.qualityFind));
+            if (Num(report.qualityFind, "badN") > Num(report.qualityFind, "all"))
+                bad.Add("фильтр по «ошибка» расширил список: " + Snip(report.qualityFind));
+            if (Num(report.qualityFind, "rows") < 1) bad.Add("на экране не осталось ни одной строки находок: " + Snip(report.qualityFind));
+
+            // Профили и категории: находки остаются те же, меняется только цифра. Выключенную
+            // категорию экран обязан показывать отдельной плиткой, а не прятать половину сетки.
+            report.qualityMode = await Eval(core, @"(function(){
+              var a=RuinApp.quality({profile:'normal',run:1,render:1});
+              var b=RuinApp.quality({profile:'strict',run:1,render:1});
+              var c=RuinApp.quality({profile:'critical',run:1,render:1});
+              var t=RuinApp.quality({profile:'normal',cats:['yml','cfg','err'],run:1,render:1});
+              var back=RuinApp.quality({cats:null,profile:'normal',run:1,render:1});
+              return {n:a.score,s:b.score,k:c.score,f:a.findings,fb:b.findings,fc:c.findings,
+                      pure:(c.noScore===c.findings)?(c.score===100):true,nos:c.noScore,
+                      off:t.catsOff,groups:(t.groups||[]).length,tiles:t.screenCats,offs:t.screenOff,
+                      back:back.catsOff,gscore:back.score,ascore:a.score};})()");
+            if (Num(report.qualityMode, "f") < 1) bad.Add("разбор ничего не нашёл — тест профилей пустой: " + Snip(report.qualityMode));
+            if (Num(report.qualityMode, "fb") != Num(report.qualityMode, "f") || Num(report.qualityMode, "fc") != Num(report.qualityMode, "f"))
+                bad.Add("профиль изменил число находок, а должен был только балл: " + Snip(report.qualityMode));
+            if (Num(report.qualityMode, "s") > Num(report.qualityMode, "n"))
+                bad.Add("строгий профиль вышел мягче обычного: " + Snip(report.qualityMode));
+            if (!Truthy(report.qualityMode, "pure"))
+                bad.Add("в «только критическом» все находки вне балла, но итог не 100: " + Snip(report.qualityMode));
+            if (Num(report.qualityMode, "off") < 1 || Num(report.qualityMode, "groups") != 3)
+                bad.Add("выбор трёх категорий не сократил разбор: " + Snip(report.qualityMode));
+            if (Num(report.qualityMode, "tiles") != Num(report.qualityScreen, "need") || Num(report.qualityMode, "offs") != Num(report.qualityMode, "off"))
+                bad.Add("выключенные категории не видны на экране плитками: " + Snip(report.qualityMode));
+            if (Num(report.qualityMode, "back") != 0 || Num(report.qualityMode, "gscore") != Num(report.qualityMode, "ascore"))
+                bad.Add("вернуть все категории не удалось: " + Snip(report.qualityMode));
+
+            // Сравнение: таблица берёт разборы этой сессии, лучший обязан быть сверху, а
+            // вторая строка считается движком из тех же байтов в другом профиле. show() чистит
+            // панель до перерисовки, поэтому сбой рендера виден только по пустому DOM — его
+            // ловим отдельно, иначе молчало бы «строк нет», а настоящая причина терялась.
+            report.qualityCmp = await Eval(core, @"(function(){
+              var err='',q=null;
+              try { q=RuinApp.quality({dupe:'strict',render:1}); } catch(e){ err=String((e&&e.message)||e); }
+              var c=(q&&q.cmp)||{};
+              var tab=document.querySelectorAll('.audit table.qcmp tbody tr').length;
+              var rowsHist=document.querySelectorAll('.audit table.qhist tbody tr').length;
+              var rules=document.querySelectorAll('.audit .qrule').length;
+              var tiles=document.querySelectorAll('.audit .qcat').length;
+              var e=RuinApp.quality({export:'cmp'});
+              RuinApp.quality({profile:'normal',cats:null,clear:1,run:1,render:1});
+              return {rows:c.rows||0,tab:tab,rowsHist:rowsHist,rules:rules,tiles:tiles,err:err,
+                      after:document.querySelectorAll('.audit .qrule').length,
+                      first:c.first||'',best:c.best||'',worst:c.worst||'',avg:c.avg,spread:c.spread,
+                      mdLen:e.exportLen||0,mdOk:e.exportOk===true,cats:(c.cats||[]).length};})()");
+            if (Str(report.qualityCmp, "err") != "")
+                bad.Add("экран сравнения упал на ошибке: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "rules") < 1 || Num(report.qualityCmp, "after") < 1)
+                bad.Add("после рендера находок на экране нет — панель не достроилась: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "rows") < 2) bad.Add("второго разбора для сравнения не получилось: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "tab") != Num(report.qualityCmp, "rows"))
+                bad.Add("в таблице строк не по числу разборов: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "cats") != Num(report.qualityScreen, "need"))
+                bad.Add("колонок категорий в сравнении меньше, чем категорий: " + Snip(report.qualityCmp));
+            if (Str(report.qualityCmp, "first") != Str(report.qualityCmp, "best"))
+                bad.Add("в таблице лучший разбор не сверху: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "mdLen") < 200 || !Truthy(report.qualityCmp, "mdOk"))
+                bad.Add("markdown сравнения не похож на таблицу: " + Snip(report.qualityCmp));
+            if (Num(report.qualityCmp, "rowsHist") < 2) bad.Add("история разборов сессии не показана: " + Snip(report.qualityCmp));
+
+            report.qualityExport = await Eval(core, @"(function(){var m=RuinApp.quality({export:'md'}),j=RuinApp.quality({export:'json'});
+              return {mdLen:m.exportLen||0,jsonLen:j.exportLen||0,mdOk:m.exportOk===true,jsonOk:j.exportOk===true,
+                      head:(m.exportHead||'').slice(0,40)};})()");
+            if (Num(report.qualityExport, "mdLen") < 300) bad.Add("markdown разбора подозрительно короткий: " + Snip(report.qualityExport));
+            if (!Truthy(report.qualityExport, "mdOk")) bad.Add("в markdown нет разбора по категориям: " + Snip(report.qualityExport));
+            if (!Truthy(report.qualityExport, "jsonOk")) bad.Add("json разбора не читается обратно или расходится с баллом: " + Snip(report.qualityExport));
+
+            // Alt+Q — вторая вкладка той же страницы: второе нажатие обязано вернуть паспорт,
+            // а список клавиш — о ней рассказывать, иначе человек её не найдёт.
+            report.qualityHotkey = await Eval(core, @"(function(){RuinApp.shell('de');
+              document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'q',altKey:true,bubbles:true}));
+              var on=RuinApp.quality({});
+              document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'q',altKey:true,bubbles:true}));
+              var off=RuinApp.quality({});
+              RuinApp.settingsOpen('Клавиши');var n=0;document.querySelectorAll('.dialog table.keys tr').forEach(function(r){if(/Alt\+Q/.test(r.textContent))n++;});
+              RuinApp.settingsClose();return {onshell:on.shell,ontab:on.tab,offshell:off.shell,offtab:off.tab,listed:n};})()");
+            if (Str(report.qualityHotkey, "ontab") != "quality") bad.Add("Alt+Q не открыл вкладку «Качество»: " + Snip(report.qualityHotkey));
+            if (Str(report.qualityHotkey, "offtab") != "risk") bad.Add("второй Alt+Q не вернул паспорт: " + Snip(report.qualityHotkey));
+            if (Num(report.qualityHotkey, "listed") < 1) bad.Add("в списке клавиш нет Alt+Q: " + Snip(report.qualityHotkey));
+            // Возвращаем вкладку паспорта: дальнейшие замеры дока (sweep) сверяются с тем же
+            // экраном, что и в прошлых ревизиях, а не с экраном качества.
+            await Eval(core, "RuinApp.quality({tab:'risk'})");
+            await Eval(core, "RuinApp.shell('de')");
         }
 
         private static object JarMarker(string dir, bool search)
@@ -2317,6 +2867,9 @@ namespace RuinDE
             return null;
         }
 
+        /// <summary>То же, но без null: для проверок вида «в классе элемента есть подстрока».</summary>
+        private static string Str(object o, string key, string def) => Str(o, key) ?? def;
+
         private static double Num(object o, string key)
         {
             if (o is JsonElement je && je.ValueKind == JsonValueKind.Object &&
@@ -2348,6 +2901,20 @@ namespace RuinDE
                 null => false,
                 _ => true,
             };
+        }
+
+        /// <summary>
+        /// Порядок четырёх выдуманных релизов глазами канала: «1.10.0 1.9.0 0.0.9».
+        /// Черновик (draft) в список не попадает, а порядок задаёт Updater.Compare — тот
+        /// же знак, по которому страница показывает «самый свежий». Ошибиться на минус
+        /// значит молча предлагать людям старую сборку, поэтому прогон без сети.
+        /// </summary>
+        private static string OrderProbe()
+        {
+            var src = Updater.ParseList(JsonDocument.Parse(
+                @"[{""tag_name"":""0.0.9""},{""tag_name"":""1.10.0""}," +
+                @"{""tag_name"":""9.9.9"",""draft"":true},{""tag_name"":""1.9.0""}]").RootElement);
+            return string.Join(" ", Updater.Sorted(src).Select(r => r.tag));
         }
 
         /// <summary>Список строк из отчёта страницы: пустой — значит проблемы нет.</summary>
@@ -2387,7 +2954,7 @@ namespace RuinDE
             // и шрифт 15px, т. е. тот же ряд на ~20% шире. Именно на этом ловили «наезд кнопок»,
             // когда окно развёрнуто, но интерфейс крупный.
             var seen = new List<object>();
-            foreach (var shell in new[] { "home", "de", "grad" })
+            foreach (var shell in new[] { "home", "de", "grad", "audit" })
             {
                 // Главная мерится первой: на ней другой набор рядов (.hero-*, .home-foot), и без
                 // отдельного захода их было не измерить — RuinApp.shell() в home не приводит.
@@ -2440,9 +3007,10 @@ namespace RuinDE
         /// rev10: плавность. Геометрия не доказывает, что анимации работают, поэтому тут три
         /// проверки: имена keyframes реально разрешаются в стилях, у кнопки объявлен переход по
         /// transform, и на середине твина браузер ведёт список запущенных анимаций. Твин окна
-        /// идёт 0.26 с, поэтому первый снимок — через 110 мс после открытия, второй — когда всё
-        /// уже должно лечь. Отдельно сверяем, что .notrans глушит переходы: иначе замеры вёрстки
-        /// и снимки ловили бы кадр «в полёте».
+        /// идёт 0.26 с, поэтому первый снимок — через 110 мс после открытия, а конец ждём
+        /// опросом (до 3 с), а не фиксированной паузой: на холодном старте первого запуска
+        /// пауза кончалась раньше, чем переход начался. Отдельно сверяем, что .notrans глушит
+        /// переходы: иначе замеры вёрстки и снимки ловили бы кадр «в полёте».
         /// </summary>
         public static async Task Motion(CoreWebView2 core, Report rep)
         {
@@ -2457,8 +3025,26 @@ namespace RuinDE
             await Eval(core, "RuinApp.motionOpen()");
             await Task.Delay(110);
             var mid = await Eval(core, "RuinApp.motion()");
-            await Task.Delay(500);
-            var after = await Eval(core, "RuinApp.motion()");
+            // На холодном старте (первый запуск свежего exe) UI-нить не всегда успевает начать
+            // твин за 110 мс, и снимок выходил «до анимации», а не «в середине». Второй берём
+            // только если в первом живых анимаций не видно.
+            if ((int)Math.Round(Num(mid, "live")) == 0 || Str(mid, "dlgOpacity") == "1")
+            {
+                await Task.Delay(120);
+                var again = await Eval(core, "RuinApp.motion()");
+                if ((int)Math.Round(Num(again, "live")) > 0) mid = again;
+            }
+            // И конец ждём опросом, а не одной паузой: прежные 500 мс в прогревающемся процессе
+            // кончались раньше, чем переход начинался, и проверка падала на тайминге (opacity 0).
+            var after = mid;
+            var swEnd = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 30; i++)
+            {
+                await Task.Delay(100);
+                after = await Eval(core, "RuinApp.motion()");
+                if (Str(after, "dlgOpacity") == "1") break;
+            }
+            int endMs = (int)swEnd.ElapsedMilliseconds;
             await Eval(core, "RuinApp.motionClose()");
             rep.motionLive = new
             {
@@ -2466,6 +3052,7 @@ namespace RuinDE
                 liveEnd = (int)Math.Round(Num(after, "live")),
                 opacityMid = Str(mid, "dlgOpacity"),
                 opacityEnd = Str(after, "dlgOpacity"),
+                waitMs = endMs,
                 names = Arr(mid, "names")
             };
             if (!Truthy(mid, "api")) { rep.motionSkipped = "нет document.getAnimations"; return; }
@@ -2474,7 +3061,7 @@ namespace RuinDE
             string om = Str(mid, "dlgOpacity") ?? "", oe = Str(after, "dlgOpacity") ?? "";
             if (om.Length == 0 || oe.Length == 0) rep.uiProblems.Add("анимации: окно не отдало opacity при замере");
             else if (om == "1") rep.uiProblems.Add("анимации: окно на середине твина уже непрозрачно (opacity=" + om + ")");
-            else if (oe != "1") rep.uiProblems.Add("анимации: окно так и не доехало до opacity 1 (" + oe + ")");
+            else if (oe != "1") rep.uiProblems.Add("анимации: окно так и не доехало до opacity 1 (" + oe + ", ждали " + endMs + " мс)");
 
             var frozen = await Eval(core, "RuinApp.motion('freeze')");
             if (!Truthy(frozen, "frozenOk")) rep.uiProblems.Add("анимации: .notrans не глушит переходы");
@@ -2676,6 +3263,11 @@ namespace RuinDE
                 await Eval(core, "RuinApp.update('fake',{state:'idle',events:0,pct:0,got:0,total:0,speed:0,dialogOpen:false})");
             }
 
+            // Порядок релизов без сети: самый свежий обязан быть первым. На стенде это
+            // видно по state, но сравнение версий так легко переворачивается знаком в
+            // сортировке, что проверяем его отдельно и напрямую.
+            report.updateOrder = OrderProbe();
+
             // Для снимков без сети состояния канала подменяем руками.
             string fakeBase = JsonSerializer.Serialize(new
             {
@@ -2696,6 +3288,39 @@ namespace RuinDE
                         "- подмена только по кнопке, старый exe остаётся как Ruin-DE.exe.old",
                 exe = Updater.ExePath,
                 appDir = Updater.AppDir,
+                // Новое в окне: список релизов (можно взять не самый свежий), честная
+                // плашка контроля и кнопка возврата, когда рядом лежит Ruin-DE.exe.old.
+                updateDir = Updater.UpdateDir,
+                checkedAt = DateTime.UtcNow.ToString("o"),
+                fromCache = false,
+                shaChecked = true,
+                shaMode = "github",
+                localSha = "5833a4d150cb01414c09c361a59c6b5efcb4e89864f15744093665a0059f71f",
+                attempts = 1,
+                resumed = 0L,
+                hasBeta = true,
+                releases = new object[]
+                {
+                    new
+                    {
+                        tag = "0.2.0", name = "Ruin DE 0.2.0", published = "2026-11-27T09:00:00Z",
+                        asset = "Ruin-DE-0.2.0-win-x64.zip", kind = "zip", size = 1189808L,
+                        page = "https://github.com/", prerelease = false, newer = true, mine = false,
+                    },
+                    new
+                    {
+                        tag = Host.Version, name = "текущая сборка", published = "2026-11-20T09:00:00Z",
+                        asset = "Ruin-DE.exe", kind = "exe", size = 1100000L,
+                        page = "", prerelease = false, newer = false, mine = true,
+                    },
+                    new
+                    {
+                        tag = "0.1.0", name = "Ruin DE 0.1.0", published = "2026-11-10T09:00:00Z",
+                        asset = "Ruin-DE-0.1.0-win-x64.zip", kind = "zip", size = 900000L,
+                        page = "", prerelease = true, newer = false, mine = false,
+                    },
+                },
+                rollback = new { available = true, path = Updater.ExePath + ".old", size = 1100000L, version = "0.1.0" },
             });
             await Eval(core, "RuinApp.update('fake'," + fakeBase + ")");
             await Task.Delay(250);
@@ -2704,10 +3329,27 @@ namespace RuinDE
             await Eval(core, "RuinApp.update('dialog')");
             await Task.Delay(650);
             Shot("upd-available");
+            // История релизов и кнопка возврата — то, чего в окне раньше не было вовсе.
+            report.updateHistory = await Eval(core, "RuinApp.update('history')");
+            // Список лежит ниже карточек: без прокрутки снимок давал бы тот же кадр, что и
+            // «available», и ничего не доказывал бы. Прокручиваем окно к секции «Другие версии».
+            await Eval(core, "(function(){var h=document.querySelector('#updBody .upd-hist');" +
+                "if(h&&h.scrollIntoView)h.scrollIntoView({block:'start'});return !!h;})()");
+            report.updateHistView = await Eval(core, "(function(){var p=document.querySelector('#updBody');" +
+                "var r=document.querySelector('#updBody .hrow');if(!p||!r)return {none:1};" +
+                "var a=p.getBoundingClientRect(),b=r.getBoundingClientRect();" +
+                "return {top:Math.round(b.top-a.top),inView:b.top>=a.top-2&&b.bottom<=a.bottom+2};})()");
+            await Task.Delay(250);
+            Shot("upd-history");
+            await Eval(core, "RuinApp.update('fake',{state:'ready',pct:100,got:1189808,shaChecked:false," +
+                "shaMode:'none',note:'в релизе нет ни digest, ни .sha256 — сверьте файл со страницей релиза'})");
+            await Task.Delay(350);
+            Shot("upd-unverified");
             await Eval(core, "RuinApp.update('fake',{state:'downloading',pct:46,got:547392,total:1189808,speed:314572})");
             await Task.Delay(400);
             Shot("upd-download");
-            await Eval(core, "RuinApp.update('fake',{state:'ready',pct:100,got:1189808,shaOk:true," +
+            await Eval(core, "RuinApp.update('fake',{state:'ready',pct:100,got:1189808,shaOk:true,shaChecked:true," +
+                "shaMode:'github',attempts:2,resumed:400000," +
                 "stagedExe:'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\RuinDE\\\\update\\\\staged\\\\Ruin-DE.exe'})");
             await Task.Delay(400);
             Shot("upd-ready");
@@ -2733,6 +3375,23 @@ namespace RuinDE
             await Eval(core, "RuinApp.gradient({stops:['#54daf4','#f4a83d','#f45d9e','#545eb6'],text:'Feather Hub'})");
             await Task.Delay(300);
             Shot("grad-multi");
+            // Шаблоны birdflop (rev Ready): сетка плиток, применённый «Portal» со своей границей 49/51%
+            // и вид с фильтром по группе. Секция живёт внизу вкладки — без прокрутки в кадр попала
+            // бы только её шапка.
+            report.gradTplShot = await Eval(core, "RuinApp.gradient({tpl:'Portal',text:'Feather Hub'})");
+            await Eval(core, "(function(){var s=document.querySelector('.grad .gtpl');if(s)s.scrollIntoView({block:'start'});return 1;})()");
+            await Task.Delay(450);
+            Shot("grad-tpl");
+            await Eval(core, "(function(){var c=document.querySelector('.grad .gtpl-kind[data-k=\"nature\"]');if(c)c.click();return 1;})()");
+            await Task.Delay(350);
+            Shot("grad-tpl-filter");
+            await Eval(core, "(function(){var c=document.querySelector('.grad .gtpl-clear');if(c)c.click();" +
+                "var p=document.getElementById('pane');if(p)p.scrollTop=0;return 1;})()");
+            await Eval(core, "RuinApp.gradient({stops:['#54daf4','#545eb6'],text:'Feather Hub'})");
+            await Task.Delay(250);
+            report.gradTplBack = await Eval(core, @"(function(){var g=document.querySelector('.grad');if(!g)return {none:1};
+              return {cards:g.querySelectorAll('.gtpl-card').length,on:RuinApp.gradient(null).tpl,
+                      fields:g.querySelectorAll('.hexin').length};})()");
             report.homeBtn = await Eval(core, "(function(){var b=document.getElementById('btnHome');if(!b)return {none:1};" +
                 "b.click();var s=RuinApp.shell();return {shell:s.shell,home:s.home,hero:!!document.querySelector('.home .hero')};})()");
             await Task.Delay(300);
@@ -2749,6 +3408,93 @@ namespace RuinDE
             Shot("grad-copy");
             await Eval(core, "RuinApp.shell('" + shellBefore + "')");
             await Task.Delay(400);
+
+            // --- вкладка «Аудит»: паспорт открытого jar и поиск по нему. Снимаем экран с вердиктом
+            // и экран с результатами поиска — на первом видно таблицу признаков, на втором — хиты.
+            report.audit = await Eval(core, "RuinApp.audit({shell:1,run:1,render:1})");
+            await Task.Delay(500);
+            Shot("audit-passport");
+            report.auditQuery = await Eval(core, "RuinApp.audit({query:'java/lang',render:1})");
+            await Task.Delay(450);
+            // Карточка поиска лежит под таблицами: без прокрутки на снимке был бы тот же паспорт.
+            await Eval(core, "(function(){var c=document.querySelector('.audit .asearch');if(c)c.scrollIntoView({block:'start'});return 1;})()");
+            await Task.Delay(300);
+            Shot("audit-search");
+            await Eval(core, "(function(){var p=document.getElementById('pane');if(p)p.scrollTop=0;return 1;})()");
+            await Eval(core, "RuinApp.audit({query:'',render:1})");
+
+            // --- вкладка «Качество» той же страницы: сначала дашборд (кольцо и радар),
+            // потом плитки категорий, фильтр по уровню, выключенные категории и таблица
+            // сравнения — по снимку на каждый вид, чтобы видеть, что экран не разъехался.
+            report.quality = await Eval(core, "RuinApp.quality({tab:'quality',run:1,render:1})");
+            await Task.Delay(700);
+            // Кольцо и радар снимаем вместе с полосой профилей: без неё кадр выглядит так,
+            // будто режимов разбора и нет, а они как раз меняют цифру сверху.
+            await Eval(core, "(function(){var c=document.querySelector('.audit .qmode');if(c)c.scrollIntoView({block:'start'});return 1;})()");
+            await Task.Delay(250);
+            Shot("quality-dash");
+            await Eval(core, "(function(){var c=document.querySelector('.audit .qcats');if(c)c.scrollIntoView({block:'start'});return 1;})()");
+            await Task.Delay(250);
+            Shot("quality-cats");
+            report.qualityFind = await Eval(core, "RuinApp.quality({lvl:'bad',render:1})");
+            await Task.Delay(450);
+            Shot("quality-filter");
+            await Eval(core, "RuinApp.quality({cats:['yml','cfg','err','thread','shape'],lvl:'',run:1,render:1})");
+            await Task.Delay(500);
+            Shot("quality-off");
+            // Снимок сравнения обязан быть полным: без run:1 первая строка осталась бы
+            // с категориями предыдущего шага, и половина колонок вышла бы прочерками.
+            report.qualityCmp = await Eval(core, "RuinApp.quality({cats:null,run:1,dupe:'strict',render:1})");
+            await Task.Delay(600);
+            await Eval(core, "(function(){var c=document.querySelector('.audit table.qcmp');if(c)c.scrollIntoView({block:'start'});return 1;})()");
+            await Task.Delay(250);
+            Shot("quality-cmp");
+            await Eval(core, "RuinApp.quality({profile:'normal',cats:null,clear:1,run:1,lvl:'',render:1})");
+            await Eval(core, "RuinApp.quality({tab:'risk',render:1})");
+            await Eval(core, "RuinApp.shell('" + shellBefore + "')");
+            await Task.Delay(350);
+
+            // --- свой курсор: страница «Курсор» с картинкой и без неё. Сначала честный
+            // пустой случай — форма «свой» выбрана, а картинки нет: именно здесь легче
+            // всего оставить пользователя без кнопки выбора файла.
+            await Eval(core, "RuinApp.cursor('clear')");
+            await Eval(core, "(function(){RuinApp.cursor('form','img');return RuinApp.cursor('block');})()");
+            await Task.Delay(500);
+            report.cursorNone = await Eval(core, "RuinApp.cursor('block')");
+            Shot("cursor-none");
+            await Eval(core, "RuinApp.cursor('test')");
+            await Task.Delay(600);
+            await Eval(core, "RuinApp.settingsOpen('Курсор')");
+            await Task.Delay(500);
+            report.cursorImg = await Eval(core, "RuinApp.cursor('state')");
+            report.cursorBlock = await Eval(core, "RuinApp.cursor('block')");
+            Shot("cursor-img");
+            await Eval(core, "(function(){RuinApp.cursor('hot',{fx:0.5,fy:0.5});return RuinApp.settingsOpen('Курсор');})()");
+            await Task.Delay(450);
+            report.cursorHot = await Eval(core, "RuinApp.cursor('state')");
+            Shot("cursor-hot");
+            await Eval(core, "RuinApp.settingsClose()");
+            await Eval(core, "RuinApp.cursor('clear')");
+            await Task.Delay(300);
+
+            // --- помощник: список тем, карточка с кнопками перехода, поиск по базе.
+            await Eval(core, "RuinApp.help('open')");
+            await Task.Delay(600);
+            report.help = await Eval(core, "RuinApp.help('state')");
+            Shot("help");
+            await Eval(core, "RuinApp.help('go','cursor')");
+            await Task.Delay(450);
+            report.helpCard = await Eval(core, "RuinApp.help('state')");
+            // Геометрия открытого окна: ряд кнопок и подвал — единственные места интерфейса,
+            // которые живут только внутри помощника, и наезд на них рядом дока не ловится.
+            report.layoutHelp = await Eval(core, "RuinApp.layout()");
+            Shot("help-topic");
+            await Eval(core, "RuinApp.help('find','maven')");
+            await Task.Delay(400);
+            report.helpSearch = await Eval(core, "RuinApp.help('state')");
+            Shot("help-search");
+            await Eval(core, "RuinApp.help('close')");
+            await Task.Delay(300);
 
             // Ошибки компиляции: ломаем сборку настоящим битым классом и проверяем,
             // что парсер собрал список проблем, а переход «файл:строка» открыл редактор.
@@ -2828,6 +3574,13 @@ namespace RuinDE
             }
             if (Num(report.gradPage, "hex") != 2) bad.Add("на вкладке не два hex-поля: " + Snip(report.gradPage));
             if (!Truthy(report.gradPage, "copy")) bad.Add("кнопки «Копировать» на вкладке нет: " + Snip(report.gradPage));
+            // Шаблоны на снимках: «Portal» обязан был примениться, а после «Снять фильтр» —
+            // остаться единственной подсвеченной плиткой уже не будет (цвет-другой), зато вернётся
+            // вся сетка и две строки цвета после сброса.
+            if (Str(report.gradTplShot, "tpl") != "Portal") bad.Add("на снимке применился не Portal: " + Snip(report.gradTplShot));
+            if (Num(report.gradTplBack, "cards") < 60 || !string.IsNullOrEmpty(Str(report.gradTplBack, "on")))
+                bad.Add("после «Снять фильтр» сетка или подсветка не вернулись: " + Snip(report.gradTplBack));
+            if (Num(report.gradTplBack, "fields") != 2) bad.Add("сброс шаблона не вернул две строки цвета: " + Snip(report.gradTplBack));
             if (!Truthy(report.gradPage, "prev")) bad.Add("живого превью на вкладке нет: " + Snip(report.gradPage));
             // Копирование засчитываем только с доказательством: след нативной записи в буфер,
             // либо true от execCommand, либо разрешённый промис clipboard-API.
@@ -2854,6 +3607,30 @@ namespace RuinDE
             if (!(report.caretAfterGoto ?? "").StartsWith(wantCaret, StringComparison.Ordinal))
                 bad.Add("счётчик строк после перехода на ошибку врёт: " + report.caretAfterGoto + " (ждали " + wantCaret + ")");
             if (!Truthy(report.layout, "left")) bad.Add("эксплорер не у левого края: " + Snip(report.layout));
+            // Свой курсор: без картинки — подсказка и превью нет, с картинкой — превью одно.
+            if (Num(report.cursorNone, "forms") != 1) bad.Add("в ряду «Форма» нет сегмента «свой» — до картинки не добраться: " + Snip(report.cursorNone));
+            if (Str(report.cursorNone, "kind") != "img") bad.Add("форма «свой» не выбралась: " + Snip(report.cursorNone));
+            if (Truthy(report.cursorNone, "prev")) bad.Add("без картинки превью всё равно нарисовалось: " + Snip(report.cursorNone));
+            if (Num(report.cursorNone, "picks") != 1) bad.Add("при форме «свой» нет кнопки «Загрузить картинку…» — тупик: " + Snip(report.cursorNone));
+            if (!Truthy(report.cursorNone, "input")) bad.Add("на странице нет поля выбора файла — кнопка мертва");
+            if (Num(report.cursorBlock, "prev") != 1) bad.Add("с картинкой превью не вышло: " + Snip(report.cursorBlock));
+            if (Num(report.cursorBlock, "picks") != 1) bad.Add("с картинкой пропала кнопка «Загрузить картинку…»: " + Snip(report.cursorBlock));
+            if (Str(report.cursorImg, "head") != "url(data:image/png;bas") bad.Add("картинка не легла в CSS: " + Snip(report.cursorImg));
+            if (Str(report.cursorHot, "pos") == Str(report.cursorImg, "pos")) bad.Add("пресет острия не двигается: " + Snip(report.cursorHot));
+            // Помощник: окно, карточка темы и то, что поиск действительно сужает список.
+            if (!Truthy(report.help, "open")) bad.Add("окно помощника не открылось: " + Snip(report.help));
+            if (Num(report.help, "rows") < Num(report.help, "topics")) bad.Add("список тем короче базы: " + Snip(report.help));
+            if (Str(report.helpCard, "cardId") != "cursor") bad.Add("тема «свой курсор» не открылась: " + Snip(report.helpCard));
+            if (Num(report.helpCard, "acts") < 1) bad.Add("в карточке темы нет ни одной кнопки перехода: " + Snip(report.helpCard));
+            // Подвал окна меряется рядом с доком: именно он раздувался до 145 px, когда
+            // самолёт ссылки рисовался в натуральную величину и ряд кнопок уползал за край.
+            // 53 px — норма (ссылка + подсказка + кнопки в две строки), 90 — уже «расперло».
+            if (Num(report.helpCard, "foot") > 90) bad.Add("подвал окна помощника расперло до " + Num(report.helpCard, "foot") + " px");
+            if (Num(report.helpCard, "rows") < 1) bad.Add("список тем в окне пуст: " + Snip(report.helpCard));
+            foreach (var c in Arr(report.layoutHelp, "clash")) bad.Add("вёрстка помощника: " + c);
+            foreach (var s in Arr(report.layoutHelp, "spill")) bad.Add("вёрстка помощника: " + s);
+            if (Num(report.helpSearch, "rows") >= Num(report.help, "rows")) bad.Add("поиск не сузил список: " + Snip(report.helpSearch));
+            if (!(Str(report.helpSearch, "q") ?? "").Equals("maven", StringComparison.Ordinal)) bad.Add("поиск не запомнил запрос: " + Snip(report.helpSearch));
             if (report.updateLive != null)
             {
                 if (Str(report.updateLive, "state") != "ready")
@@ -2865,6 +3642,27 @@ namespace RuinDE
             if (Truthy(report.updateUi, "hidden")) bad.Add("чип обновлений скрыт при состоянии available: " + Snip(report.updateUi));
             if (!(Str(report.updateUi, "text") ?? "").Contains("доступно", StringComparison.Ordinal))
                 bad.Add("чип не показывает «доступно»: " + Str(report.updateUi, "text"));
+            if (report.updateHistory != null)
+            {
+                if (Num(report.updateHistory, "rows") < 3)
+                    bad.Add("в окне нет списка версий: " + Snip(report.updateHistory));
+                string htags = Str(report.updateHistory, "tags") ?? "";
+                if (!htags.Contains("0.2.0", StringComparison.Ordinal) || !htags.Contains("0.1.0", StringComparison.Ordinal))
+                    bad.Add("список версий неполный: " + htags);
+                string hlabels = Str(report.updateHistory, "labels") ?? "";
+                if (!hlabels.Contains("Скачать эту", StringComparison.Ordinal) || !hlabels.Contains("Та же", StringComparison.Ordinal))
+                    bad.Add("в списке версий нет кнопок выбора: " + hlabels);
+                if (!hlabels.Contains("Откатить на эту", StringComparison.Ordinal))
+                    bad.Add("старшую версию нельзя попросить назад: " + hlabels);
+                if (!Truthy(report.updateHistory, "rollback"))
+                    bad.Add("рядом лежит .old, а кнопки возврата нет: " + Snip(report.updateHistory));
+                // Список обязан влезать в видимую часть: иначе снимок «upd-history» — это
+                // тот же кадр, что и «upd-available», и про новую историю он не говорит ничего.
+                if (!Truthy(report.updateHistView, "inView"))
+                    bad.Add("список версий не виден в окне без прокрутки: " + Snip(report.updateHistView));
+            }
+            if ((report.updateOrder ?? "") != "1.10.0 1.9.0 0.0.9")
+                bad.Add("релизы отсортированы не по свежести: " + report.updateOrder);
             report.uiProblems = bad;
             report.ok = report.ok && bad.Count == 0;
             Log.Write("снимки (" + report.shots.Count + "): " + string.Join(" · ", report.shots));

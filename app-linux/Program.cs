@@ -505,12 +505,18 @@ namespace RuinDE
             string id = Str(msg, "id") ?? "";
             string op = Str(msg, "op") ?? "";
             string repo = Str(msg, "repo") ?? "";
+            JsonElement a = msg.TryGetProperty("a", out var x) ? x : default;
             object res;
             try
             {
                 switch (op)
                 {
-                    case "check": res = await Updater.CheckAsync(repo); break;
+                    case "check": res = await Updater.CheckAsync(repo, UpdBool(a, "beta"), UpdNum(a, "maxAgeHours", -1)); break;
+                    case "pick": res = Updater.Pick(UpdArg(a, "tag"), repo); break;
+                    case "pending": res = Updater.Pending(); break;
+                    case "rollback":
+                        res = new { ok = false, err = "авто-откат на Linux не настроен — верните Ruin-DE.exe.old руками, он рядом с программой" };
+                        break;
                     case "status": res = Updater.Status(repo); break;
                     case "cancel": res = Updater.Cancel(); break;
                     case "open":
@@ -886,6 +892,45 @@ namespace RuinDE
         {
             try { return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) ? v.GetRawText() : ""; }
             catch { return ""; }
+        }
+
+        // Поля msg.a для обновлений: та же форма, что в Windows-оболочке, чтобы страница
+        // слала один и тот же JSON в обе.
+        private static string UpdArg(JsonElement a, string key)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(key, out var v)) return "";
+                return v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            }
+            catch { return ""; }
+        }
+
+        private static bool UpdBool(JsonElement a, string key)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(key, out var v)) return false;
+                if (v.ValueKind == JsonValueKind.True) return true;
+                if (v.ValueKind == JsonValueKind.Number) return v.GetDouble() > 0;
+                if (v.ValueKind == JsonValueKind.String) return (v.GetString() ?? "").Trim() == "1";
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private static double UpdNum(JsonElement a, string key, double dflt)
+        {
+            try
+            {
+                if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(key, out var v)) return dflt;
+                if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
+                if (v.ValueKind == JsonValueKind.String &&
+                    double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double d)) return d;
+                return dflt;
+            }
+            catch { return dflt; }
         }
     }
 

@@ -19,10 +19,10 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>Ruin-DE</AssemblyName>
     <RootNamespace>RuinDE</RootNamespace>
-    <Version>1.2.0</Version>
-    <AssemblyVersion>1.2.0.0</AssemblyVersion>
-    <FileVersion>1.2.0.0</FileVersion>
-    <InformationalVersion>1.2.0 rev Alpha</InformationalVersion>
+    <Version>0.2.1</Version>
+    <AssemblyVersion>0.2.1.0</AssemblyVersion>
+    <FileVersion>0.2.1.0</FileVersion>
+    <InformationalVersion>0.2.1 rev Ready</InformationalVersion>
     <Product>Ruin DE [ Beta ]</Product>
     <AssemblyTitle>Ruin DE</AssemblyTitle>
     <Company>Feather</Company>

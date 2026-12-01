@@ -655,6 +655,10 @@
 
   var verificationTag = ["Top", "Integer", "Float", "Double", "Long", "Null", "UninitializedThis", "Object", "Uninitialized"];
 
+  /**
+   * bytes — Uint8Array одного .class, options — {noCode: true} для аудита: пул констант,
+   * поля и методы читаются полностью, но байткод не раскладывается в инструкции.
+   */
   function parseClass(bytes, options) {
     var errors = [], warnings = [], opt = options || {};
     var b = new Buf(bytes);
@@ -813,11 +817,13 @@
         else if (x.params) out.parameterAnnotations = x.params;
       }
       if (out.code) {
-        out.code.ins = out.code.bytes ? disassemble(out.code.bytes, pool) : [];
+        // opt.noCode — не разбирать байткод: аудит идёт по пулу констант, а disassemble на
+        // всём jar дороже самой разборки пула. Ссылки классов от этого не пропадают.
+        out.code.ins = out.code.bytes && !opt.noCode ? disassemble(out.code.bytes, pool) : [];
         out.code.locals = out.code.locals || [];
         out.code.lines = out.code.lines || [];
       }
-      out.params = kind === "method" ? paramsOf(m.desc, out.static, out.code && out.code.locals) : [];
+      out.params = kind === "method" ? paramsOf(m.desc, out.static, opt.noCode ? null : out.code && out.code.locals) : [];
       return out;
     }
 
@@ -1108,6 +1114,6 @@
     annotationText: annotationText, floatLit: floatLit, doubleLit: doubleLit, longLit: longLit,
     parseYaml: parseYaml, parseManifest: parseManifest, zipStore: zipStore, crc32: crc32, decodeSmart: decodeSmart,
     OP: OP, OPNAME: OPNAME, ATYPE: ATYPE, IF_COND: IF_COND, CMP_COND: CMP_COND, BINARY: BINARY, NEG: NEG, CAST: CAST, MH_KIND: MH_KIND, TAG: TAG,
-    version: "1.2.0-revAlpha",
+    version: "0.2.1-revReady",
   };
 });
